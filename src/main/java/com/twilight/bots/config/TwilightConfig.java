@@ -33,9 +33,9 @@ public final class TwilightConfig {
                 LocalBridgeConfig.createDefault(),
                 SupabaseBridgeConfig.createDefault(),
                 List.of(
-                        new BotProfile("tahucchi", "Tahucchi", "", "", "", true, true),
-                        new BotProfile("waguri", "Waguri", "", "", "", false, false),
-                        new BotProfile("madoka", "Madoka", "", "", "", false, false)
+                        new BotProfile("tahucchi", "Tahucchi", "", "", "", true, false, true),
+                        new BotProfile("waguri", "Waguri", "", "", "", false, false, true),
+                        new BotProfile("madoka", "Madoka", "", "", "", false, false, true)
                 )
         );
     }

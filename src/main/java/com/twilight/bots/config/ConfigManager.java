@@ -120,7 +120,8 @@ public final class ConfigManager {
                             bot.getSkinUrl(),
                             bot.getToken(),
                             bot.isEnabled(),
-                            bot.isAutoJoin()
+                            bot.isAutoJoin(),
+                            bot.isInviteOnly()
                     ));
                 }
             }

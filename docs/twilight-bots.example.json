@@ -22,7 +22,8 @@
       "skinUrl": "",
       "token": "REPLACE_OR_USE_ENV_TWILIGHT_BOT_TOKEN_TAHUCCHI",
       "enabled": true,
-      "autoJoin": true
+      "autoJoin": false,
+      "inviteOnly": true
     },
     {
       "botId": "waguri",
@@ -31,7 +32,8 @@
       "skinUrl": "",
       "token": "REPLACE_OR_USE_ENV_TWILIGHT_BOT_TOKEN_WAGURI",
       "enabled": false,
-      "autoJoin": false
+      "autoJoin": false,
+      "inviteOnly": true
     },
     {
       "botId": "madoka",
@@ -40,7 +42,8 @@
       "skinUrl": "",
       "token": "REPLACE_OR_USE_ENV_TWILIGHT_BOT_TOKEN_MADOKA",
       "enabled": false,
-      "autoJoin": false
+      "autoJoin": false,
+      "inviteOnly": true
     }
   ]
 }

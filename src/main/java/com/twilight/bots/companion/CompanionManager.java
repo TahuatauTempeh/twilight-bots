@@ -31,6 +31,8 @@ public final class CompanionManager {
     private final Map<String, BlockPos> lastDeathPositions = new ConcurrentHashMap<>();
     private volatile TwilightConfig config;
     private volatile Consumer<CompanionEntity> lowHealthListener;
+    private volatile Consumer<CompanionEntity> joinListener;
+    private volatile Consumer<String> leaveListener;
 
     public CompanionManager(TwilightConfig config) {
         this.config = Objects.requireNonNull(config, "config must not be null");
@@ -45,6 +47,43 @@ public final class CompanionManager {
         for (CompanionEntity entity : activeCompanions.values()) {
             entity.setLowHealthListener(lowHealthListener);
         }
+    }
+
+    public void setJoinListener(Consumer<CompanionEntity> joinListener) {
+        this.joinListener = joinListener;
+    }
+
+    public void setLeaveListener(Consumer<String> leaveListener) {
+        this.leaveListener = leaveListener;
+    }
+
+    public boolean isInviteOnly(String rawBotId) {
+        return config.findBot(normalizeId(rawBotId))
+                .map(BotProfile::isInviteOnly)
+                .orElse(false);
+    }
+
+    public boolean canPlayerControlInvite(String rawBotId, String playerName, boolean isDedicatedServer, boolean isConsole) {
+        if (isConsole) {
+            return true;
+        }
+        Optional<BotProfile> botOpt = config.findBot(normalizeId(rawBotId));
+        if (botOpt.isEmpty()) {
+            return !isDedicatedServer;
+        }
+        BotProfile bot = botOpt.get();
+        if (bot.hasOwner()) {
+            return bot.isOwner(playerName);
+        }
+        // On Singleplayer/LAN, if no explicit owner is configured yet, allow the local player.
+        return !isDedicatedServer;
+    }
+
+    public String getRequiredOwnerName(String rawBotId) {
+        return config.findBot(normalizeId(rawBotId))
+                .map(BotProfile::getOwner)
+                .filter(owner -> !owner.isBlank())
+                .orElse("the bot owner");
     }
 
     public Optional<CompanionEntity> getCompanion(String rawBotId) {
@@ -128,6 +167,9 @@ public final class CompanionManager {
         LOGGER.info("Spawned companion '{}' ({}) at ({}, {}, {})",
                 botId, profile.getDisplayName(),
                 Math.round(spawnPos.x), Math.round(spawnPos.y), Math.round(spawnPos.z));
+        if (joinListener != null) {
+            joinListener.accept(companion);
+        }
         return Optional.of(companion);
     }
 
@@ -141,6 +183,9 @@ public final class CompanionManager {
             removed.remove(Entity.RemovalReason.DISCARDED);
         }
         LOGGER.info("Despawned companion '{}'.", botId);
+        if (leaveListener != null) {
+            leaveListener.accept(botId);
+        }
         return true;
     }
 
@@ -156,85 +201,101 @@ public final class CompanionManager {
             return;
         }
         for (BotProfile bot : config.getEnabledBots()) {
-            if (bot.isAutoJoin() && getCompanion(bot.getBotId()).isEmpty()) {
+            if (bot.isAutoJoin() && !bot.isInviteOnly() && getCompanion(bot.getBotId()).isEmpty()) {
                 spawn(server, bot.getBotId(), null);
             }
         }
     }
 
     public ActionResult executeAction(MinecraftServer server, String rawBotId, String rawAction, String rawArg) {
+        return executeAction(server, rawBotId, rawAction, rawArg, false);
+    }
+
+    public ActionResult executeAction(
+            MinecraftServer server,
+            String rawBotId,
+            String rawAction,
+            String rawArg,
+            boolean ownerAuthorized
+    ) {
         String botId = normalizeId(rawBotId);
         String action = rawAction == null ? "" : rawAction.trim().toLowerCase();
         String arg = rawArg == null ? "" : rawArg.trim();
 
         return switch (action) {
-            case "join", "spawn", "connect" -> {
+            case "join", "spawn", "connect", "invite" -> {
+                if (isInviteOnly(botId) && !ownerAuthorized) {
+                    yield ActionResult.failure("invite_required");
+                }
                 Optional<CompanionEntity> spawned = spawn(server, botId, null);
                 yield spawned
                         .map(entity -> ActionResult.success("spawned", entity.toStatusMap()))
                         .orElseGet(() -> ActionResult.failure("failed_to_spawn"));
             }
-            case "leave", "despawn", "disconnect", "quit" -> {
+            case "leave", "despawn", "disconnect", "quit", "dismiss" -> {
+                if (isInviteOnly(botId) && !ownerAuthorized) {
+                    yield ActionResult.failure("owner_only");
+                }
                 boolean removed = despawn(botId);
                 yield ActionResult.success(removed ? "despawned" : "not_spawned", Map.of("bot_id", botId));
             }
-            case "roam", "free", "wander", "auto" -> withCompanion(server, botId, companion -> {
+            case "roam", "free", "wander", "auto" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.setMode(CompanionMode.ROAM);
                 return ActionResult.success("roaming", companion.toStatusMap());
             });
-            case "follow" -> withCompanion(server, botId, companion -> {
+            case "follow" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.setTargetPlayerName(arg);
                 companion.setMode(CompanionMode.FOLLOW);
                 return ActionResult.success("following", companion.toStatusMap());
             });
-            case "guard" -> withCompanion(server, botId, companion -> {
+            case "guard" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.setTargetPlayerName(arg);
                 companion.setAttackTargetFilter("");
                 companion.setMode(CompanionMode.GUARD);
                 return ActionResult.success("guarding", companion.toStatusMap());
             });
-            case "attack", "fight" -> withCompanion(server, botId, companion -> {
+            case "attack", "fight" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.setAttackTargetFilter(arg);
                 companion.setMode(CompanionMode.ATTACK);
                 return ActionResult.success("attacking", companion.toStatusMap());
             });
-            case "come", "here" -> withCompanion(server, botId, companion -> {
+            case "come", "here" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.setTargetPlayerName(arg);
                 companion.setMode(CompanionMode.COME);
                 return ActionResult.success("coming", companion.toStatusMap());
             });
-            case "stay", "stop", "idle" -> withCompanion(server, botId, companion -> {
+            case "stay", "stop", "idle" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.setMode(CompanionMode.STAY);
                 return ActionResult.success("staying", companion.toStatusMap());
             });
-            case "sit" -> withCompanion(server, botId, companion -> {
+            case "sit" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.setMode(CompanionMode.SIT);
                 return ActionResult.success("sitting", companion.toStatusMap());
             });
-            case "stand", "wake" -> withCompanion(server, botId, companion -> {
+            case "stand", "wake" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 if (companion.isSleeping()) {
                     companion.stopSleeping();
                 }
                 companion.setMode(CompanionMode.STAY);
                 return ActionResult.success("awake", companion.toStatusMap());
             });
-            case "sleep" -> withCompanion(server, botId, companion -> {
+            case "sleep" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.setMode(CompanionMode.SLEEP);
                 return ActionResult.success("seeking_bed", companion.toStatusMap());
             });
-            case "look_at", "look" -> withCompanion(server, botId, companion -> {
+            case "look_at", "look" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.setLookTargetName(arg);
                 return ActionResult.success("looking", companion.toStatusMap());
             });
-            case "jump" -> withCompanion(server, botId, companion -> {
+            case "jump" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.triggerJump();
                 return ActionResult.success("jumped", companion.toStatusMap());
             });
-            case "eat", "feed" -> withCompanion(server, botId, companion -> {
+            case "eat", "feed" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 boolean ate = companion.eatFromBackpack();
                 return ActionResult.success(ate ? "ate_food" : "no_food_in_backpack", companion.toStatusMap());
             });
-            case "armor", "equip" -> withCompanion(server, botId, companion -> {
+            case "armor", "equip" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 int equipped = companion.equipBestGear();
                 return ActionResult.success("equipped_gear", Map.of(
                         "bot_id", botId,
@@ -242,11 +303,11 @@ public final class CompanionManager {
                         "status", companion.toStatusMap()
                 ));
             });
-            case "unarmor" -> withCompanion(server, botId, companion -> {
+            case "unarmor" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.unequipArmorToBackpack();
                 return ActionResult.success("unarmored", companion.toStatusMap());
             });
-            case "mine", "gather" -> withCompanion(server, botId, companion -> {
+            case "mine", "gather" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 MineRequest mineReq = parseMineArg(arg);
                 if (mineReq.blockQuery().isEmpty()) {
                     return ActionResult.failure("missing_block_name");
@@ -258,7 +319,7 @@ public final class CompanionManager {
                         "count", mineReq.count()
                 ));
             });
-            case "recover" -> withCompanion(server, botId, companion -> {
+            case "recover" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 BlockPos deathPos = companion.getLastDeathPos();
                 if (deathPos == null) {
                     deathPos = lastDeathPositions.get(botId);
@@ -277,14 +338,14 @@ public final class CompanionManager {
                         "z", deathPos.getZ()
                 ));
             });
-            case "inventory", "inv" -> withCompanion(server, botId, companion ->
+            case "inventory", "inv" -> withCompanion(server, botId, ownerAuthorized, companion ->
                     ActionResult.success("inventory", Map.of(
                             "bot_id", botId,
                             "inventory", companion.getBackpack().summarize(),
                             "total_items", companion.getBackpack().getTotalItemCount()
                     ))
             );
-            case "drop" -> withCompanion(server, botId, companion -> {
+            case "drop" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 if (!(companion.level() instanceof ServerLevel level)) {
                     return ActionResult.failure("no_server_level");
                 }
@@ -303,10 +364,14 @@ public final class CompanionManager {
     private ActionResult withCompanion(
             MinecraftServer server,
             String botId,
+            boolean ownerAuthorized,
             java.util.function.Function<CompanionEntity, ActionResult> handler
     ) {
         Optional<CompanionEntity> companion = getCompanion(botId);
         if (companion.isEmpty()) {
+            if (isInviteOnly(botId) && !ownerAuthorized) {
+                return ActionResult.failure("invite_required");
+            }
             companion = spawn(server, botId, null);
         }
         return companion

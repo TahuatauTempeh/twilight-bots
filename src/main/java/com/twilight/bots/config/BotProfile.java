@@ -13,6 +13,7 @@ public final class BotProfile {
     private final String token;
     private final boolean enabled;
     private final boolean autoJoin;
+    private final boolean inviteOnly;
 
     public BotProfile(
             String botId,
@@ -23,6 +24,19 @@ public final class BotProfile {
             boolean enabled,
             boolean autoJoin
     ) {
+        this(botId, displayName, owner, skinUrl, token, enabled, autoJoin, false);
+    }
+
+    public BotProfile(
+            String botId,
+            String displayName,
+            String owner,
+            String skinUrl,
+            String token,
+            boolean enabled,
+            boolean autoJoin,
+            boolean inviteOnly
+    ) {
         this.botId = Objects.requireNonNull(botId, "botId must not be null").trim().toLowerCase();
         this.displayName = displayName == null || displayName.isBlank() ? this.botId : displayName.trim();
         this.owner = owner == null ? "" : owner.trim();
@@ -30,6 +44,7 @@ public final class BotProfile {
         this.token = token == null ? "" : token.trim();
         this.enabled = enabled;
         this.autoJoin = autoJoin;
+        this.inviteOnly = inviteOnly;
     }
 
     public String getBotId() {
@@ -42,6 +57,17 @@ public final class BotProfile {
 
     public String getOwner() {
         return owner;
+    }
+
+    public boolean hasOwner() {
+        return !owner.isEmpty();
+    }
+
+    public boolean isOwner(String playerName) {
+        if (owner.isEmpty()) {
+            return true;
+        }
+        return playerName != null && owner.equalsIgnoreCase(playerName.trim());
     }
 
     public String getSkinUrl() {
@@ -60,12 +86,16 @@ public final class BotProfile {
         return autoJoin;
     }
 
+    public boolean isInviteOnly() {
+        return inviteOnly;
+    }
+
     public boolean hasToken() {
         return !token.isEmpty();
     }
 
     public BotProfile withToken(String overrideToken) {
-        return new BotProfile(botId, displayName, owner, skinUrl, overrideToken, enabled, autoJoin);
+        return new BotProfile(botId, displayName, owner, skinUrl, overrideToken, enabled, autoJoin, inviteOnly);
     }
 
     @Override
@@ -75,6 +105,7 @@ public final class BotProfile {
                 + ", owner='" + owner + '\''
                 + ", enabled=" + enabled
                 + ", autoJoin=" + autoJoin
+                + ", inviteOnly=" + inviteOnly
                 + ", tokenSet=" + hasToken()
                 + '}';
     }
