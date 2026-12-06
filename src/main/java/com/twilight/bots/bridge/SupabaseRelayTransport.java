@@ -99,6 +99,10 @@ public final class SupabaseRelayTransport implements BridgeTransport {
             return;
         }
         scheduler.execute(() -> postEventSafely(event));
+        // After player chat, trigger one quick burst poll so replies arrive snappier.
+        if (event.type() == BridgeEventType.CHAT) {
+            scheduler.schedule(this::pollCommandsSafely, 650L, TimeUnit.MILLISECONDS);
+        }
     }
 
     @Override

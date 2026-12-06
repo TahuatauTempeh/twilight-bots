@@ -1,5 +1,6 @@
 package com.twilight.bots.companion;
 
+import com.twilight.bots.companion.survival.AutonomousRoutineGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.CompanionSurvivalGoal;
 import com.twilight.bots.companion.survival.EquipmentSelector;
@@ -63,6 +64,8 @@ public class CompanionEntity extends PathfinderMob {
 
     private Consumer<CompanionEntity> lowHealthListener;
     private BiConsumer<CompanionEntity, BlockPos> deathListener;
+    private Consumer<CompanionEntity> statusChangeListener;
+    private long lastStatusSyncMs = 0L;
 
     public CompanionEntity(EntityType<? extends PathfinderMob> entityType, Level level) {
         super(entityType, level);
@@ -91,9 +94,10 @@ public class CompanionEntity extends PathfinderMob {
         this.goalSelector.addGoal(0, new FloatGoal(this));
         this.goalSelector.addGoal(1, new CompanionSurvivalGoal(this));
         this.goalSelector.addGoal(2, new CompanionGatherGoal(this));
-        this.goalSelector.addGoal(3, new CompanionActionGoal(this));
-        this.goalSelector.addGoal(4, new LookAtPlayerGoal(this, Player.class, 8.0F));
-        this.goalSelector.addGoal(5, new RandomLookAroundGoal(this));
+        this.goalSelector.addGoal(3, new AutonomousRoutineGoal(this));
+        this.goalSelector.addGoal(4, new CompanionActionGoal(this));
+        this.goalSelector.addGoal(5, new LookAtPlayerGoal(this, Player.class, 8.0F));
+        this.goalSelector.addGoal(6, new RandomLookAroundGoal(this));
     }
 
     @Override
@@ -131,13 +135,19 @@ public class CompanionEntity extends PathfinderMob {
                 this.getBoundingBox().inflate(1.5, 0.75, 1.5),
                 item -> item.isAlive() && !item.hasPickUpDelay() && !item.getItem().isEmpty()
         );
+        boolean pickedAny = false;
         for (ItemEntity itemEntity : nearby) {
             ItemStack remainder = backpack.addItem(itemEntity.getItem());
             if (remainder.isEmpty()) {
                 itemEntity.discard();
+                pickedAny = true;
             } else if (remainder.getCount() != itemEntity.getItem().getCount()) {
                 itemEntity.setItem(remainder);
+                pickedAny = true;
             }
+        }
+        if (pickedAny) {
+            notifyStatusChanged();
         }
     }
 
@@ -158,6 +168,22 @@ public class CompanionEntity extends PathfinderMob {
 
     public void setDeathListener(BiConsumer<CompanionEntity, BlockPos> deathListener) {
         this.deathListener = deathListener;
+    }
+
+    public void setStatusChangeListener(Consumer<CompanionEntity> statusChangeListener) {
+        this.statusChangeListener = statusChangeListener;
+    }
+
+    public void notifyStatusChanged() {
+        if (statusChangeListener == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastStatusSyncMs < 4_000L) {
+            return;
+        }
+        lastStatusSyncMs = now;
+        statusChangeListener.accept(this);
     }
 
     public String getBotId() {

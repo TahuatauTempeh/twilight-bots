@@ -101,6 +101,20 @@ public final class TwilightBotsMod implements ModInitializer {
                 ));
             }
         });
+        this.companionManager.setStatusSyncListener(companion -> {
+            WorldContext world = bridgeManager.getActiveWorld();
+            if (world != null) {
+                bridgeManager.publishEvent(BridgeEvent.forBot(
+                        BridgeEventType.BOT_STATUS,
+                        world,
+                        companion.getBotId(),
+                        Map.of(
+                                "status", "sync",
+                                "companion", companion.toStatusMap()
+                        )
+                ));
+            }
+        });
         this.commandRouter = new CommandRouter(config, bridgeManager, statusSnapshot, companionManager);
 
         bridgeManager.registerTransport(new LocalHttpTransport(config, bridgeManager, statusSnapshot::getSnapshot));

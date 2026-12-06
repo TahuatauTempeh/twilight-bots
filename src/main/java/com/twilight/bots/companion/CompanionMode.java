@@ -14,7 +14,8 @@ public enum CompanionMode {
     ATTACK("attack"),
     MINE("mine"),
     SLEEP("sleep"),
-    RECOVER("recover");
+    RECOVER("recover"),
+    HUNT("hunt");
 
     private final String wireName;
 

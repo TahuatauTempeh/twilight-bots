@@ -6,8 +6,8 @@ package com.twilight.bots.config;
 public final class SupabaseBridgeConfig {
     public static final String DEFAULT_EVENTS_TABLE = "mc_events";
     public static final String DEFAULT_COMMANDS_TABLE = "mc_commands";
-    public static final long DEFAULT_POLL_INTERVAL_MS = 1500L;
-    public static final long MIN_POLL_INTERVAL_MS = 500L;
+    public static final long DEFAULT_POLL_INTERVAL_MS = 750L;
+    public static final long MIN_POLL_INTERVAL_MS = 400L;
 
     private final boolean enabled;
     private final String url;
