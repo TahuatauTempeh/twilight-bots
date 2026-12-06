@@ -179,7 +179,9 @@ public final class CompanionSurvivalGoal extends Goal {
 
     private LivingEntity findThreat(ServerLevel level, double range) {
         LivingEntity lastHurtBy = companion.getLastHurtByMob();
-        if (lastHurtBy != null && lastHurtBy.isAlive() && companion.distanceToSqr(lastHurtBy) <= range * range) {
+        // NEVER retaliate against players or other companions (zero friendly fire!)
+        if (lastHurtBy instanceof Monster && lastHurtBy.isAlive()
+                && companion.distanceToSqr(lastHurtBy) <= range * range) {
             return lastHurtBy;
         }
 

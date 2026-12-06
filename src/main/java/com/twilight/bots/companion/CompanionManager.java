@@ -15,9 +15,11 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
@@ -29,6 +31,7 @@ public final class CompanionManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(CompanionManager.class);
 
     private final Map<String, CompanionEntity> activeCompanions = new ConcurrentHashMap<>();
+    private final Set<String> invitedBots = ConcurrentHashMap.newKeySet();
     private final Map<String, BlockPos> lastDeathPositions = new ConcurrentHashMap<>();
     private volatile TwilightConfig config;
     private volatile Consumer<CompanionEntity> lowHealthListener;
@@ -96,13 +99,75 @@ public final class CompanionManager {
     }
 
     public Optional<CompanionEntity> getCompanion(String rawBotId) {
+        return getCompanion(null, rawBotId);
+    }
+
+    public Optional<CompanionEntity> getCompanion(MinecraftServer server, String rawBotId) {
         String botId = normalizeId(rawBotId);
         CompanionEntity entity = activeCompanions.get(botId);
-        if (entity == null || !entity.isAlive() || entity.isRemoved()) {
-            activeCompanions.remove(botId);
-            return Optional.empty();
+        if (entity != null && entity.isAlive() && !entity.isRemoved()) {
+            return Optional.of(entity);
         }
-        return Optional.of(entity);
+        activeCompanions.remove(botId);
+        if (server != null) {
+            return reattachFromLoadedLevels(server, botId);
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Called on ServerEntityEvents.ENTITY_LOAD so companions loaded from chunks are
+     * immediately re-attached if invited, or discarded cleanly if left over uninvited.
+     */
+    public void onEntityLoaded(CompanionEntity entity) {
+        if (entity == null || entity.isRemoved()) {
+            return;
+        }
+        String botId = normalizeId(entity.getBotId());
+        if (isInviteOnly(botId) && !invitedBots.contains(botId)) {
+            LOGGER.info("Removing leftover uninvited companion '{}' loaded from chunk.", botId);
+            entity.discard();
+            return;
+        }
+        CompanionEntity existing = activeCompanions.get(botId);
+        if (existing != null && existing != entity && existing.isAlive() && !existing.isRemoved()) {
+            LOGGER.info("Removing duplicate companion '{}' loaded from chunk.", botId);
+            entity.discard();
+            return;
+        }
+        attachEntity(botId, entity);
+    }
+
+    private Optional<CompanionEntity> reattachFromLoadedLevels(MinecraftServer server, String botId) {
+        CompanionEntity found = null;
+        for (ServerLevel level : server.getAllLevels()) {
+            List<? extends CompanionEntity> matches = level.getEntities(
+                    CompanionRegistry.COMPANION,
+                    e -> e.isAlive() && !e.isRemoved() && botId.equals(normalizeId(e.getBotId()))
+            );
+            for (CompanionEntity candidate : matches) {
+                if (found == null) {
+                    found = candidate;
+                } else {
+                    candidate.discard();
+                }
+            }
+        }
+        if (found != null) {
+            attachEntity(botId, found);
+            return Optional.of(found);
+        }
+        return Optional.empty();
+    }
+
+    private void attachEntity(String botId, CompanionEntity companion) {
+        companion.setLowHealthListener(lowHealthListener);
+        companion.setStatusChangeListener(statusSyncListener);
+        companion.setDeathListener((dead, pos) -> {
+            lastDeathPositions.put(dead.getBotId(), pos);
+            activeCompanions.remove(dead.getBotId());
+        });
+        activeCompanions.put(botId, companion);
     }
 
     public Map<String, CompanionEntity> getActiveCompanions() {
@@ -123,8 +188,14 @@ public final class CompanionManager {
             return Optional.empty();
         }
         String botId = normalizeId(rawBotId);
-        Optional<CompanionEntity> existing = getCompanion(botId);
+        invitedBots.add(botId);
+
+        Optional<CompanionEntity> existing = getCompanion(server, botId);
         if (existing.isPresent()) {
+            CompanionEntity current = existing.get();
+            if (explicitPos != null) {
+                current.teleportTo(explicitPos.x, explicitPos.y, explicitPos.z);
+            }
             return existing;
         }
 
@@ -156,12 +227,7 @@ public final class CompanionManager {
         companion.setPos(spawnPos.x, spawnPos.y, spawnPos.z);
         companion.configureIdentity(profile.getBotId(), profile.getDisplayName(), profile.getOwner());
         companion.setMode(CompanionMode.ROAM);
-        companion.setLowHealthListener(lowHealthListener);
-        companion.setStatusChangeListener(statusSyncListener);
-        companion.setDeathListener((dead, pos) -> {
-            lastDeathPositions.put(dead.getBotId(), pos);
-            activeCompanions.remove(dead.getBotId());
-        });
+        attachEntity(botId, companion);
 
         BlockPos previousDeath = lastDeathPositions.get(botId);
         if (previousDeath != null) {
@@ -169,11 +235,11 @@ public final class CompanionManager {
         }
 
         if (!targetLevel.addFreshEntity(companion)) {
+            activeCompanions.remove(botId);
             LOGGER.warn("Failed to add CompanionEntity '{}' to world.", botId);
             return Optional.empty();
         }
 
-        activeCompanions.put(botId, companion);
         LOGGER.info("Spawned companion '{}' ({}) at ({}, {}, {})",
                 botId, profile.getDisplayName(),
                 Math.round(spawnPos.x), Math.round(spawnPos.y), Math.round(spawnPos.z));
@@ -184,26 +250,66 @@ public final class CompanionManager {
     }
 
     public boolean despawn(String rawBotId) {
+        return despawn(null, rawBotId);
+    }
+
+    public boolean despawn(MinecraftServer server, String rawBotId) {
         String botId = normalizeId(rawBotId);
-        CompanionEntity removed = activeCompanions.remove(botId);
-        if (removed == null) {
-            return false;
+        invitedBots.remove(botId);
+        boolean removedAny = false;
+
+        CompanionEntity tracked = activeCompanions.remove(botId);
+        if (tracked != null) {
+            if (!tracked.isRemoved()) {
+                tracked.remove(Entity.RemovalReason.DISCARDED);
+            }
+            removedAny = true;
         }
-        if (!removed.isRemoved()) {
-            removed.remove(Entity.RemovalReason.DISCARDED);
+
+        // Sweep all loaded levels so NO orphan/reloaded companion copy can survive Dismiss!
+        if (server != null) {
+            for (ServerLevel level : server.getAllLevels()) {
+                List<? extends CompanionEntity> orphans = level.getEntities(
+                        CompanionRegistry.COMPANION,
+                        e -> !e.isRemoved() && botId.equals(normalizeId(e.getBotId()))
+                );
+                for (CompanionEntity orphan : orphans) {
+                    orphan.remove(Entity.RemovalReason.DISCARDED);
+                    removedAny = true;
+                }
+            }
         }
-        LOGGER.info("Despawned companion '{}'.", botId);
-        if (leaveListener != null) {
-            leaveListener.accept(botId);
+
+        if (removedAny) {
+            LOGGER.info("Despawned companion '{}'.", botId);
+            if (leaveListener != null) {
+                leaveListener.accept(botId);
+            }
         }
-        return true;
+        return removedAny;
     }
 
     public void despawnAll() {
+        despawnAll(null);
+    }
+
+    public void despawnAll(MinecraftServer server) {
+        invitedBots.clear();
         for (String botId : activeCompanions.keySet().stream().toList()) {
-            despawn(botId);
+            despawn(server, botId);
         }
         activeCompanions.clear();
+        if (server != null) {
+            for (ServerLevel level : server.getAllLevels()) {
+                List<? extends CompanionEntity> remaining = level.getEntities(
+                        CompanionRegistry.COMPANION,
+                        e -> !e.isRemoved()
+                );
+                for (CompanionEntity entity : remaining) {
+                    entity.remove(Entity.RemovalReason.DISCARDED);
+                }
+            }
+        }
     }
 
     public void autoJoinConfiguredBots(MinecraftServer server) {
@@ -246,7 +352,7 @@ public final class CompanionManager {
                 if (isInviteOnly(botId) && !ownerAuthorized) {
                     yield ActionResult.failure("owner_only");
                 }
-                boolean removed = despawn(botId);
+                boolean removed = despawn(server, botId);
                 yield ActionResult.success(removed ? "despawned" : "not_spawned", Map.of("bot_id", botId));
             }
             case "roam", "free", "wander", "auto" -> withCompanion(server, botId, ownerAuthorized, companion -> {
@@ -404,9 +510,12 @@ public final class CompanionManager {
             boolean ownerAuthorized,
             java.util.function.Function<CompanionEntity, ActionResult> handler
     ) {
-        Optional<CompanionEntity> companion = getCompanion(botId);
+        Optional<CompanionEntity> companion = getCompanion(server, botId);
         if (companion.isEmpty()) {
-            if (isInviteOnly(botId) && !ownerAuthorized) {
+            // If the owner invited this bot earlier (e.g., chunk unloaded after player respawn),
+            // allow re-spawning near the owner cleanly instead of failing with invite_required!
+            boolean allowedToSpawn = !isInviteOnly(botId) || ownerAuthorized || invitedBots.contains(botId);
+            if (!allowedToSpawn) {
                 return ActionResult.failure("invite_required");
             }
             companion = spawn(server, botId, null);

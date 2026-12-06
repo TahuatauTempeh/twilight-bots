@@ -14,6 +14,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
@@ -370,6 +371,15 @@ public class CompanionEntity extends PathfinderMob {
         this.setMode(CompanionMode.fromWireName(input.getStringOr("TwilightMode", "idle")));
         this.setSitting(input.getBooleanOr("TwilightSitting", false));
         this.setHunger(input.getIntOr("TwilightHunger", MAX_HUNGER));
+    }
+
+    @Override
+    public void setLastHurtByMob(LivingEntity attacker) {
+        // Never hold aggro against players or fellow companions on accidental hits
+        if (attacker instanceof Player || attacker instanceof CompanionEntity) {
+            return;
+        }
+        super.setLastHurtByMob(attacker);
     }
 
     @Override

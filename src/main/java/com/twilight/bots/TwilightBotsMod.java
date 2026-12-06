@@ -17,6 +17,7 @@ import com.twilight.bots.world.HostType;
 import com.twilight.bots.world.WorldContext;
 import com.twilight.bots.world.WorldContextManager;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -122,6 +123,13 @@ public final class TwilightBotsMod implements ModInitializer {
         eventBridge.registerHooks();
         TwilightCommands.register(companionManager, bridgeManager);
 
+        // Auto-reattach invited companions or clean up leftover uninvited chunk entities
+        ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {
+            if (entity instanceof com.twilight.bots.companion.CompanionEntity companion) {
+                companionManager.onEntityLoaded(companion);
+            }
+        });
+
         // Spawn autoJoin companions when the first player joins so bots appear right beside them.
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) ->
                 companionManager.autoJoinConfiguredBots(server));
@@ -203,7 +211,7 @@ public final class TwilightBotsMod implements ModInitializer {
                     Map.of("world_name", worldContext.worldName())
             ));
         }
-        companionManager.despawnAll();
+        companionManager.despawnAll(server);
         bridgeManager.stop();
         statusSnapshot.clear();
         eventBridge.resetWorldState();
