@@ -22,6 +22,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -47,6 +48,7 @@ public final class SupabaseRelayTransport implements BridgeTransport {
     );
 
     private ScheduledExecutorService scheduler;
+    private ScheduledFuture<?> pollFuture;
     private volatile WorldContext worldContext;
     private volatile Consumer<BridgeCommand> commandSink;
     private volatile boolean active;
@@ -83,7 +85,7 @@ public final class SupabaseRelayTransport implements BridgeTransport {
             t.setDaemon(true);
             return t;
         });
-        scheduler.scheduleWithFixedDelay(
+        this.pollFuture = scheduler.scheduleWithFixedDelay(
                 this::pollCommandsSafely,
                 config.getPollIntervalMs(),
                 config.getPollIntervalMs(),
@@ -108,8 +110,21 @@ public final class SupabaseRelayTransport implements BridgeTransport {
     @Override
     public void stop() {
         this.active = false;
+        if (pollFuture != null) {
+            pollFuture.cancel(false);
+            pollFuture = null;
+        }
         if (scheduler != null) {
-            scheduler.shutdownNow();
+            // Gracefully flush queued critical events (bot_left, world_stopping) before shutting down!
+            scheduler.shutdown();
+            try {
+                if (!scheduler.awaitTermination(2500L, TimeUnit.MILLISECONDS)) {
+                    scheduler.shutdownNow();
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                scheduler.shutdownNow();
+            }
             scheduler = null;
         }
         commandSink = null;

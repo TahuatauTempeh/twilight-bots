@@ -40,6 +40,7 @@ public final class CompanionManager {
     private final Map<String, CompanionEntity> activeCompanions = new ConcurrentHashMap<>();
     private final Set<String> invitedBots = ConcurrentHashMap.newKeySet();
     private final Map<String, BlockPos> lastDeathPositions = new ConcurrentHashMap<>();
+    private final Map<String, Long> pendingRespawns = new ConcurrentHashMap<>();
     private volatile TwilightConfig config;
     private volatile Consumer<CompanionEntity> lowHealthListener;
     private volatile Consumer<CompanionEntity> joinListener;
@@ -171,10 +172,38 @@ public final class CompanionManager {
         companion.setLowHealthListener(lowHealthListener);
         companion.setStatusChangeListener(statusSyncListener);
         companion.setDeathListener((dead, pos) -> {
-            lastDeathPositions.put(dead.getBotId(), pos);
-            activeCompanions.remove(dead.getBotId());
+            String deadId = normalizeId(dead.getBotId());
+            lastDeathPositions.put(deadId, pos);
+            activeCompanions.remove(deadId);
+            if (invitedBots.contains(deadId)) {
+                pendingRespawns.put(deadId, System.currentTimeMillis() + 3_000L);
+                dead.sayInChat("died... respawning in 3s.");
+            }
         });
         activeCompanions.put(botId, companion);
+    }
+
+    /**
+     * Respawns invited companions cleanly 3 seconds after death (preserving lastDeathPos for /recover).
+     */
+    public void tickPendingRespawns(MinecraftServer server) {
+        if (server == null || pendingRespawns.isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, Long> entry : pendingRespawns.entrySet()) {
+            String botId = entry.getKey();
+            if (now < entry.getValue()) {
+                continue;
+            }
+            if (pendingRespawns.remove(botId) == null) {
+                continue;
+            }
+            if (!invitedBots.contains(botId)) {
+                continue;
+            }
+            spawn(server, botId, null).ifPresent(respawned -> respawned.sayInChat("respawned."));
+        }
     }
 
     public Map<String, CompanionEntity> getActiveCompanions() {
@@ -262,7 +291,8 @@ public final class CompanionManager {
 
     public boolean despawn(MinecraftServer server, String rawBotId) {
         String botId = normalizeId(rawBotId);
-        invitedBots.remove(botId);
+        boolean wasInvited = invitedBots.remove(botId);
+        boolean hadPendingRespawn = pendingRespawns.remove(botId) != null;
         boolean removedAny = false;
 
         CompanionEntity tracked = activeCompanions.remove(botId);
@@ -287,13 +317,14 @@ public final class CompanionManager {
             }
         }
 
-        if (removedAny) {
+        if (removedAny || wasInvited || hadPendingRespawn) {
             LOGGER.info("Despawned companion '{}'.", botId);
             if (leaveListener != null) {
                 leaveListener.accept(botId);
             }
+            return true;
         }
-        return removedAny;
+        return false;
     }
 
     public void despawnAll() {
@@ -301,10 +332,15 @@ public final class CompanionManager {
     }
 
     public void despawnAll(MinecraftServer server) {
-        invitedBots.clear();
-        for (String botId : activeCompanions.keySet().stream().toList()) {
+        Set<String> allKnown = ConcurrentHashMap.newKeySet();
+        allKnown.addAll(activeCompanions.keySet());
+        allKnown.addAll(invitedBots);
+        allKnown.addAll(pendingRespawns.keySet());
+        for (String botId : allKnown) {
             despawn(server, botId);
         }
+        invitedBots.clear();
+        pendingRespawns.clear();
         activeCompanions.clear();
         if (server != null) {
             for (ServerLevel level : server.getAllLevels()) {

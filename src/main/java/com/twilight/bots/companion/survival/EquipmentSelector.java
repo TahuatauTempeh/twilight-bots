@@ -71,7 +71,7 @@ public final class EquipmentSelector {
         }
 
         if (bestIndex < 0) {
-            return false;
+            return bestScore > 0;
         }
         ItemStack chosen = container.removeItem(bestIndex, 1);
         if (!current.isEmpty()) {
@@ -79,6 +79,134 @@ public final class EquipmentSelector {
         }
         companion.setItemSlot(EquipmentSlot.MAINHAND, chosen);
         return true;
+    }
+
+    public static boolean hasMeleeWeapon(CompanionEntity companion) {
+        if (scoreMeleeWeapon(companion.getItemBySlot(EquipmentSlot.MAINHAND)) > 0) {
+            return true;
+        }
+        SimpleContainer container = companion.getBackpack().getContainer();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            if (scoreMeleeWeapon(container.getItem(i)) > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean equipBestMeleeWeapon(CompanionEntity companion) {
+        SimpleContainer container = companion.getBackpack().getContainer();
+        ItemStack current = companion.getItemBySlot(EquipmentSlot.MAINHAND);
+        int bestScore = scoreMeleeWeapon(current);
+        int bestIndex = -1;
+
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack candidate = container.getItem(i);
+            int score = scoreMeleeWeapon(candidate);
+            if (score > bestScore) {
+                bestScore = score;
+                bestIndex = i;
+            }
+        }
+        if (bestIndex < 0) {
+            return bestScore > 0;
+        }
+        ItemStack chosen = container.removeItem(bestIndex, 1);
+        if (!current.isEmpty()) {
+            companion.getBackpack().addItem(current);
+        }
+        companion.setItemSlot(EquipmentSlot.MAINHAND, chosen);
+        return true;
+    }
+
+    public static boolean hasRangedWeaponWithAmmo(CompanionEntity companion) {
+        return hasRangedWeapon(companion) && hasArrowAmmo(companion);
+    }
+
+    public static boolean hasRangedWeapon(CompanionEntity companion) {
+        if (isRangedWeapon(companion.getItemBySlot(EquipmentSlot.MAINHAND))) {
+            return true;
+        }
+        SimpleContainer container = companion.getBackpack().getContainer();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            if (isRangedWeapon(container.getItem(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean equipBestRangedWeapon(CompanionEntity companion) {
+        SimpleContainer container = companion.getBackpack().getContainer();
+        ItemStack current = companion.getItemBySlot(EquipmentSlot.MAINHAND);
+        int bestScore = scoreRangedWeapon(current);
+        int bestIndex = -1;
+
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack candidate = container.getItem(i);
+            int score = scoreRangedWeapon(candidate);
+            if (score > bestScore) {
+                bestScore = score;
+                bestIndex = i;
+            }
+        }
+        if (bestIndex < 0) {
+            return bestScore > 0;
+        }
+        ItemStack chosen = container.removeItem(bestIndex, 1);
+        if (!current.isEmpty()) {
+            companion.getBackpack().addItem(current);
+        }
+        companion.setItemSlot(EquipmentSlot.MAINHAND, chosen);
+        return true;
+    }
+
+    public static boolean hasArrowAmmo(CompanionEntity companion) {
+        if (isArrowItem(companion.getItemBySlot(EquipmentSlot.OFFHAND))) {
+            return true;
+        }
+        SimpleContainer container = companion.getBackpack().getContainer();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            if (isArrowItem(container.getItem(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static ItemStack consumeOneArrow(CompanionEntity companion) {
+        ItemStack offhand = companion.getItemBySlot(EquipmentSlot.OFFHAND);
+        if (isArrowItem(offhand)) {
+            ItemStack one = offhand.split(1);
+            if (offhand.isEmpty()) {
+                companion.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+            }
+            return one;
+        }
+        SimpleContainer container = companion.getBackpack().getContainer();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack stack = container.getItem(i);
+            if (isArrowItem(stack)) {
+                return container.removeItem(i, 1);
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    public static boolean isRangedWeapon(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        String id = CompanionInventory.getItemId(stack).toLowerCase();
+        return id.equals("bow") || id.equals("crossbow") || id.endsWith("_bow") || id.endsWith("_crossbow");
+    }
+
+    private static boolean isArrowItem(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        String id = CompanionInventory.getItemId(stack).toLowerCase();
+        return id.equals("arrow") || id.equals("spectral_arrow") || id.equals("tipped_arrow") || id.endsWith("_arrow");
     }
 
     public static boolean hasPickaxe(CompanionEntity companion) {
@@ -273,16 +401,38 @@ public final class EquipmentSelector {
     }
 
     public static int scoreWeapon(ItemStack stack) {
+        int melee = scoreMeleeWeapon(stack);
+        if (melee > 0) {
+            return melee;
+        }
+        return scoreRangedWeapon(stack);
+    }
+
+    public static int scoreMeleeWeapon(ItemStack stack) {
         if (stack == null || stack.isEmpty()) {
             return 0;
         }
         String id = CompanionInventory.getItemId(stack).toLowerCase();
+        if (id.equals("mace")) {
+            return 72;
+        }
+        if (id.equals("trident")) {
+            return 64;
+        }
         boolean isWeapon = stack.has(DataComponents.WEAPON) || id.endsWith("_sword") || id.endsWith("_axe");
         if (!isWeapon) {
             return 0;
         }
         int base = id.endsWith("_sword") ? 20 : (id.endsWith("_axe") ? 18 : 10);
         return base + scoreMaterialTier(id);
+    }
+
+    public static int scoreRangedWeapon(ItemStack stack) {
+        if (!isRangedWeapon(stack)) {
+            return 0;
+        }
+        String id = CompanionInventory.getItemId(stack).toLowerCase();
+        return id.contains("crossbow") ? 36 : 34;
     }
 
     public static int scoreMaterialTier(String itemId) {
