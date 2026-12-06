@@ -17,15 +17,15 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Lightweight 0-token autonomous survival routine for companions in ROAM / HUNT mode:
- * - Auto-crafts missing starter tools (sword/axe/pickaxe) from backpack materials
- * - Auto-equips best armor, shield, and weapons
- * - Hunts nearby passive food animals when hungry with 0 food (or when explicitly in HUNT mode)
- * - Occasionally gathers starter wood (4 logs) when lacking basic tools
+ * Chill 0-token background routine for companions:
+ * - Does NOT unpromptedly chop trees or craft tools on spawn (waits for the player to ask!)
+ * - Passively equips better gear if already in backpack
+ * - Hunts nearby passive animals when explicitly commanded (`hunt`), or only when genuinely
+ *   starving (hunger <= 8) with zero food in backpack
  */
 public final class AutonomousRoutineGoal extends Goal {
-    private static final int CHECK_INTERVAL_TICKS = 60;          // check once every 3s (0% lag!)
-    private static final long AUTO_WOOD_COOLDOWN_MS = 120_000L;  // at most once per 2 min
+    private static final int CHECK_INTERVAL_TICKS = 60; // check once every 3s (0% lag)
+    private static final int STARVING_HUNGER_THRESHOLD = 8;
     private static final double HUNT_RANGE = 16.0;
     private static final double ATTACK_REACH_SQ = 7.5;
 
@@ -33,7 +33,6 @@ public final class AutonomousRoutineGoal extends Goal {
     private int checkTimer = 0;
     private int attackCooldown = 0;
     private int navCooldown = 0;
-    private long lastAutoWoodMs = 0L;
     private Animal huntTarget;
 
     public AutonomousRoutineGoal(CompanionEntity companion) {
@@ -64,33 +63,16 @@ public final class AutonomousRoutineGoal extends Goal {
         }
         checkTimer = 0;
 
-        // 1. Auto-craft starter tools & equip best gear from backpack (0 movement needed)
-        List<String> crafted = BasicCrafter.autoCraftMissingBasics(companion);
-        int equipped = EquipmentSelector.equipBestGear(companion);
-        if (!crafted.isEmpty() || equipped > 0) {
+        // Passively equip any better armor/weapon already in backpack
+        if (EquipmentSelector.equipBestGear(companion) > 0) {
             companion.notifyStatusChanged();
         }
 
-        // 2. If hungry and out of food, hunt a nearby passive animal
-        if (companion.getHunger() <= SurvivalReflexController.AUTO_EAT_HUNGER_THRESHOLD
-                && !hasAnyFoodInBackpack(companion)) {
+        // Only hunt autonomously if genuinely starving with zero food
+        if (companion.getHunger() <= STARVING_HUNGER_THRESHOLD && !hasAnyFoodInBackpack(companion)) {
             huntTarget = findNearestFoodAnimal(level);
-            if (huntTarget != null) {
-                return true;
-            }
+            return huntTarget != null;
         }
-
-        // 3. If missing basic tools and low on logs, gather 4 starter logs autonomously
-        boolean hasAnyTool = BasicCrafter.hasAnyItemMatching(companion, "_sword")
-                || BasicCrafter.hasAnyItemMatching(companion, "_axe")
-                || BasicCrafter.hasAnyItemMatching(companion, "_pickaxe");
-        long now = System.currentTimeMillis();
-        if (!hasAnyTool && BasicCrafter.countMatching(companion, "_log") < 4
-                && (now - lastAutoWoodMs) >= AUTO_WOOD_COOLDOWN_MS) {
-            lastAutoWoodMs = now;
-            companion.startGatherTask("log", 4);
-        }
-
         return false;
     }
 

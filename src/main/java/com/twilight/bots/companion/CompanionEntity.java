@@ -1,10 +1,12 @@
 package com.twilight.bots.companion;
 
 import com.twilight.bots.companion.survival.AutonomousRoutineGoal;
+import com.twilight.bots.companion.survival.CompanionCraftGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.CompanionSurvivalGoal;
 import com.twilight.bots.companion.survival.EquipmentSelector;
 import com.twilight.bots.companion.survival.SurvivalReflexController;
+import com.twilight.bots.companion.survival.WorldScanner;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
@@ -58,6 +60,7 @@ public class CompanionEntity extends PathfinderMob {
     private String lookTargetName = "";
     private String attackTargetFilter = "";
     private CompanionGatherGoal.GatherTask gatherTask;
+    private CompanionCraftGoal.CraftTask craftTask;
     private BlockPos homePos;
     private BlockPos lastDeathPos;
     private int hunger = MAX_HUNGER;
@@ -94,11 +97,12 @@ public class CompanionEntity extends PathfinderMob {
     protected void registerGoals() {
         this.goalSelector.addGoal(0, new FloatGoal(this));
         this.goalSelector.addGoal(1, new CompanionSurvivalGoal(this));
-        this.goalSelector.addGoal(2, new CompanionGatherGoal(this));
-        this.goalSelector.addGoal(3, new AutonomousRoutineGoal(this));
-        this.goalSelector.addGoal(4, new CompanionActionGoal(this));
-        this.goalSelector.addGoal(5, new LookAtPlayerGoal(this, Player.class, 8.0F));
-        this.goalSelector.addGoal(6, new RandomLookAroundGoal(this));
+        this.goalSelector.addGoal(2, new CompanionCraftGoal(this));
+        this.goalSelector.addGoal(3, new CompanionGatherGoal(this));
+        this.goalSelector.addGoal(4, new AutonomousRoutineGoal(this));
+        this.goalSelector.addGoal(5, new CompanionActionGoal(this));
+        this.goalSelector.addGoal(6, new LookAtPlayerGoal(this, Player.class, 8.0F));
+        this.goalSelector.addGoal(7, new RandomLookAroundGoal(this));
     }
 
     @Override
@@ -238,6 +242,19 @@ public class CompanionEntity extends PathfinderMob {
         this.gatherTask = null;
     }
 
+    public CompanionCraftGoal.CraftTask getCraftTask() {
+        return craftTask;
+    }
+
+    public void startCraftTask(String itemQuery, int count) {
+        this.craftTask = new CompanionCraftGoal.CraftTask(itemQuery, Math.max(1, count));
+        this.setMode(CompanionMode.CRAFT);
+    }
+
+    public void clearCraftTask() {
+        this.craftTask = null;
+    }
+
     public BlockPos getHomePos() {
         return homePos != null ? homePos : this.blockPosition();
     }
@@ -267,6 +284,9 @@ public class CompanionEntity extends PathfinderMob {
         }
         if (safeMode != CompanionMode.MINE) {
             this.gatherTask = null;
+        }
+        if (safeMode != CompanionMode.CRAFT) {
+            this.craftTask = null;
         }
     }
 
@@ -349,6 +369,7 @@ public class CompanionEntity extends PathfinderMob {
         map.put("mainhand", CompanionInventory.getItemId(getItemBySlot(EquipmentSlot.MAINHAND)));
         map.put("offhand", CompanionInventory.getItemId(getItemBySlot(EquipmentSlot.OFFHAND)));
         map.put("inventory", backpack.summarize());
+        map.put("surroundings", WorldScanner.scan(this));
         return map;
     }
 

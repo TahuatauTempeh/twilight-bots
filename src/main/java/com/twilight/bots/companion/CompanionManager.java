@@ -1,6 +1,7 @@
 package com.twilight.bots.companion;
 
 import com.twilight.bots.companion.survival.BasicCrafter;
+import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.config.BotProfile;
 import com.twilight.bots.config.TwilightConfig;
 import net.minecraft.core.BlockPos;
@@ -425,37 +426,47 @@ public final class CompanionManager {
             });
             case "mine", "gather" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 MineRequest mineReq = parseMineArg(arg);
-                if (mineReq.blockQuery().isEmpty()) {
-                    return ActionResult.failure("missing_block_name");
+                String normalizedBlock = CompanionGatherGoal.normalizeBlockQuery(mineReq.blockQuery());
+                if (normalizedBlock.isEmpty()) {
+                    return ActionResult.failure("invalid_or_missing_block_name");
                 }
-                companion.startGatherTask(mineReq.blockQuery(), mineReq.count());
+                companion.startGatherTask(normalizedBlock, mineReq.count());
                 return ActionResult.success("mining", Map.of(
                         "bot_id", botId,
-                        "block", mineReq.blockQuery(),
+                        "block", normalizedBlock,
                         "count", mineReq.count()
                 ));
             });
             case "craft" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 MineRequest craftReq = parseMineArg(arg.isBlank() ? "" : arg);
                 if (craftReq.blockQuery().isEmpty()) {
-                    var autoCrafted = BasicCrafter.autoCraftMissingBasics(companion);
-                    companion.notifyStatusChanged();
-                    return ActionResult.success(
-                            autoCrafted.isEmpty() ? "nothing_to_craft" : "auto_crafted",
-                            Map.of("bot_id", botId, "crafted", autoCrafted, "status", companion.toStatusMap())
-                    );
+                    return ActionResult.failure("missing_item_name");
                 }
                 int count = arg.trim().contains(" ") ? craftReq.count() : 1;
-                BasicCrafter.CraftResult crafted = BasicCrafter.craft(companion, craftReq.blockQuery(), count);
-                companion.notifyStatusChanged();
-                if (!crafted.ok()) {
-                    return ActionResult.failure(crafted.message());
+                String itemName = BasicCrafter.normalizeCraftTarget(craftReq.blockQuery());
+                companion.startCraftTask(itemName, count);
+                return ActionResult.success(
+                        BasicCrafter.requiresCraftingTable(itemName) ? "crafting_at_table" : "crafting",
+                        Map.of("bot_id", botId, "item", itemName, "count", count)
+                );
+            });
+            case "place" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                if (!(companion.level() instanceof ServerLevel level)) {
+                    return ActionResult.failure("no_server_level");
                 }
-                return ActionResult.success("crafted", Map.of(
+                if (arg.isBlank()) {
+                    return ActionResult.failure("missing_block_name");
+                }
+                BlockPos placed = BasicCrafter.placeBlockNearSelf(level, companion, arg);
+                if (placed == null) {
+                    return ActionResult.failure("cannot_place_block");
+                }
+                return ActionResult.success("placed", Map.of(
                         "bot_id", botId,
-                        "item", crafted.itemId(),
-                        "count", crafted.craftedCount(),
-                        "status", companion.toStatusMap()
+                        "block", BasicCrafter.normalizeCraftTarget(arg),
+                        "x", placed.getX(),
+                        "y", placed.getY(),
+                        "z", placed.getZ()
                 ));
             });
             case "hunt" -> withCompanion(server, botId, ownerAuthorized, companion -> {

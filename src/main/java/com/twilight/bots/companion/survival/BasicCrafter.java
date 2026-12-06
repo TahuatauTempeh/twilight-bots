@@ -2,71 +2,124 @@ package com.twilight.bots.companion.survival;
 
 import com.twilight.bots.companion.CompanionEntity;
 import com.twilight.bots.companion.CompanionInventory;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * Pure 0-token Java crafter for essential survival items directly from a companion's backpack.
- * Consumes real ingredients and automatically converts logs -> planks -> sticks as needed.
+ * Realistic 0-token Java crafter & block placer for CompanionEntity:
+ * - 2x2 recipes (planks, sticks, crafting_table, torches) craft directly in-hand.
+ * - 3x3 recipes (tools, swords, furnace) REQUIRE a real Crafting Table placed in the world!
+ *   If none is nearby, the companion crafts/places a real Crafting Table block on solid ground first.
  */
 public final class BasicCrafter {
+    private static final Set<String> HAND_RECIPES = Set.of(
+            "planks", "oak_planks", "stick", "sticks", "crafting_table", "torch", "torches"
+    );
+
     private BasicCrafter() {
     }
 
     public record CraftResult(boolean ok, String itemId, int craftedCount, String message) {
     }
 
-    /**
-     * Automatically crafts missing starter tools (sword, axe, pickaxe) from backpack logs/cobblestone
-     * and equips the best gear. Returns a list of crafted item IDs.
-     */
-    public static List<String> autoCraftMissingBasics(CompanionEntity companion) {
-        List<String> crafted = new ArrayList<>();
-        if (companion == null) {
-            return crafted;
-        }
-
-        boolean hasSword = hasAnyItemMatching(companion, "_sword");
-        boolean hasAxe = hasAnyItemMatching(companion, "_axe");
-        boolean hasPick = hasAnyItemMatching(companion, "_pickaxe");
-
-        int cobble = countMatching(companion, "cobblestone");
-        if (!hasSword) {
-            CraftResult res = cobble >= 2
-                    ? craft(companion, "stone_sword", 1)
-                    : craft(companion, "wooden_sword", 1);
-            if (res.ok()) crafted.add(res.itemId());
-        }
-        if (!hasAxe) {
-            CraftResult res = countMatching(companion, "cobblestone") >= 3
-                    ? craft(companion, "stone_axe", 1)
-                    : craft(companion, "wooden_axe", 1);
-            if (res.ok()) crafted.add(res.itemId());
-        }
-        if (!hasPick) {
-            CraftResult res = countMatching(companion, "cobblestone") >= 3
-                    ? craft(companion, "stone_pickaxe", 1)
-                    : craft(companion, "wooden_pickaxe", 1);
-            if (res.ok()) crafted.add(res.itemId());
-        }
-
-        if (!crafted.isEmpty()) {
-            EquipmentSelector.equipBestGear(companion);
-        }
-        return crafted;
+    public static boolean requiresCraftingTable(String rawQuery) {
+        String target = normalizeCraftTarget(rawQuery);
+        return !target.isEmpty() && !HAND_RECIPES.contains(target);
     }
 
-    public static CraftResult craft(CompanionEntity companion, String rawQuery, int requestedCount) {
+    /**
+     * Finds a nearby placed Crafting Table within {@code radius} blocks.
+     */
+    public static BlockPos findNearbyCraftingTable(ServerLevel level, BlockPos origin, int radius) {
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    BlockPos pos = origin.offset(dx, dy, dz);
+                    if (level.getBlockState(pos).is(Blocks.CRAFTING_TABLE)) {
+                        double distSq = pos.distSqr(origin);
+                        if (distSq < bestDistSq) {
+                            bestDistSq = distSq;
+                            best = pos.immutable();
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Places a matching BlockItem from the companion's backpack on solid ground right beside them.
+     */
+    public static BlockPos placeBlockNearSelf(ServerLevel level, CompanionEntity companion, String itemQuery) {
+        if (level == null || companion == null || itemQuery == null || itemQuery.isBlank()) {
+            return null;
+        }
+        BlockPos placePos = findPlaceableSpot(level, companion.blockPosition());
+        if (placePos == null) {
+            return null;
+        }
+
+        Block blockToPlace = consumeMatchingBlockItem(companion, itemQuery);
+        if (blockToPlace == null) {
+            return null;
+        }
+
+        level.setBlockAndUpdate(placePos, blockToPlace.defaultBlockState());
+        companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
+        companion.playSound(SoundEvents.WOOD_PLACE, 0.85F, 1.0F);
+        companion.notifyStatusChanged();
+        return placePos;
+    }
+
+    /**
+     * Ensures a real Crafting Table exists right beside the companion (reusing one within 4 blocks,
+     * or crafting & placing a new one from backpack planks/logs).
+     */
+    public static BlockPos ensureCraftingTablePlaced(ServerLevel level, CompanionEntity companion) {
+        BlockPos existing = findNearbyCraftingTable(level, companion.blockPosition(), 4);
+        if (existing != null) {
+            return existing;
+        }
+        if (countExact(companion, Items.CRAFTING_TABLE) < 1) {
+            CraftResult tableCraft = craftInHandOrAtTable(companion, "crafting_table", 1, false);
+            if (!tableCraft.ok()) {
+                return null;
+            }
+        }
+        return placeBlockNearSelf(level, companion, "crafting_table");
+    }
+
+    public static CraftResult craft(CompanionEntity companion, String rawQuery, int requestedCount, boolean nearTable) {
+        return craftInHandOrAtTable(companion, rawQuery, requestedCount, nearTable);
+    }
+
+    private static CraftResult craftInHandOrAtTable(
+            CompanionEntity companion, String rawQuery, int requestedCount, boolean nearTable
+    ) {
         if (companion == null || rawQuery == null || rawQuery.isBlank()) {
             return new CraftResult(false, "", 0, "missing_item_name");
         }
         String target = normalizeCraftTarget(rawQuery);
+        if (requiresCraftingTable(target) && !nearTable) {
+            return new CraftResult(false, target, 0, "crafting_table_required");
+        }
+
         int times = Math.max(1, Math.min(16, requestedCount));
         int craftedTotal = 0;
 
@@ -176,6 +229,38 @@ public final class BasicCrafter {
         return true;
     }
 
+    private static BlockPos findPlaceableSpot(ServerLevel level, BlockPos origin) {
+        int[][] offsets = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+        for (int dy = 0; dy <= 1; dy++) {
+            for (int[] off : offsets) {
+                BlockPos pos = origin.offset(off[0], dy, off[1]);
+                BlockPos below = pos.below();
+                if (level.getBlockState(pos).canBeReplaced()
+                        && !level.getBlockState(below).getCollisionShape(level, below).isEmpty()) {
+                    return pos.immutable();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Block consumeMatchingBlockItem(CompanionEntity companion, String rawQuery) {
+        String query = normalizeCraftTarget(rawQuery);
+        SimpleContainer container = companion.getBackpack().getContainer();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack stack = container.getItem(i);
+            if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem blockItem)) {
+                continue;
+            }
+            String id = CompanionInventory.getItemId(stack).toLowerCase();
+            if (id.equals(query) || id.endsWith("_" + query) || ("planks".equals(query) && id.endsWith("_planks"))) {
+                container.removeItem(i, 1);
+                return blockItem.getBlock();
+            }
+        }
+        return null;
+    }
+
     public static boolean hasAnyItemMatching(CompanionEntity companion, String suffix) {
         String mainId = CompanionInventory.getItemId(companion.getMainHandItem());
         if (mainId.endsWith(suffix)) {
@@ -252,7 +337,7 @@ public final class BasicCrafter {
             case "sword", "wood_sword" -> "wooden_sword";
             case "pickaxe", "pick", "wood_pickaxe" -> "wooden_pickaxe";
             case "axe", "wood_axe" -> "wooden_axe";
-            case "table", "workbench" -> "crafting_table";
+            case "table", "workbench", "craftingtable" -> "crafting_table";
             case "torches" -> "torch";
             default -> clean;
         };

@@ -83,7 +83,8 @@ public final class TwilightBotsMod implements ModInitializer {
                                         ? companion.getCustomName().getString()
                                         : companion.getBotId(),
                                 "world_name", world.worldName(),
-                                "host_type", world.hostType().getWireName()
+                                "host_type", world.hostType().getWireName(),
+                                "companion", companion.toStatusMap()
                         )
                 ));
             }
@@ -120,6 +121,11 @@ public final class TwilightBotsMod implements ModInitializer {
 
         bridgeManager.registerTransport(new LocalHttpTransport(config, bridgeManager, statusSnapshot::getSnapshot));
         bridgeManager.registerTransport(new SupabaseRelayTransport(config.getSupabaseBridge()));
+        eventBridge.setOnPlayerChatHook(() -> {
+            for (var companion : companionManager.getActiveCompanions().values()) {
+                companion.notifyStatusChanged();
+            }
+        });
         eventBridge.registerHooks();
         TwilightCommands.register(companionManager, bridgeManager);
 
