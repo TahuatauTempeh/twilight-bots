@@ -4,6 +4,8 @@ import com.twilight.bots.bridge.BridgeCommand;
 import com.twilight.bots.bridge.BridgeEvent;
 import com.twilight.bots.bridge.BridgeEventType;
 import com.twilight.bots.bridge.BridgeManager;
+import com.twilight.bots.companion.ActionResult;
+import com.twilight.bots.companion.CompanionManager;
 import com.twilight.bots.config.BotProfile;
 import com.twilight.bots.config.TwilightConfig;
 import com.twilight.bots.world.WorldContext;
@@ -18,7 +20,7 @@ import java.util.Objects;
 
 /**
  * Routes validated inbound BridgeCommands on the Minecraft server thread.
- * Stage 1 handles chat/status/ping; Stage 2 & 3 companion controllers will plug in here cleanly.
+ * Handles chat/status/ping directly and delegates in-world body actions to CompanionManager.
  */
 public final class CommandRouter {
     public static final int MAX_CHAT_LENGTH = 240;
@@ -27,15 +29,18 @@ public final class CommandRouter {
     private final TwilightConfig config;
     private final BridgeManager bridgeManager;
     private final ServerStatusSnapshot statusSnapshot;
+    private final CompanionManager companionManager;
 
     public CommandRouter(
             TwilightConfig config,
             BridgeManager bridgeManager,
-            ServerStatusSnapshot statusSnapshot
+            ServerStatusSnapshot statusSnapshot,
+            CompanionManager companionManager
     ) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.bridgeManager = Objects.requireNonNull(bridgeManager, "bridgeManager must not be null");
         this.statusSnapshot = Objects.requireNonNull(statusSnapshot, "statusSnapshot must not be null");
+        this.companionManager = Objects.requireNonNull(companionManager, "companionManager must not be null");
     }
 
     public void handle(MinecraftServer server, BridgeCommand command) {
@@ -48,7 +53,7 @@ public final class CommandRouter {
             case "say", "chat" -> handleSay(server, displayName, command);
             case "status" -> handleStatus(command);
             case "ping" -> handlePing(command);
-            default -> handleUnsupported(command);
+            default -> handleCompanionAction(server, command);
         }
     }
 
@@ -71,6 +76,8 @@ public final class CommandRouter {
         payload.put("command_id", command.commandId());
         payload.put("status", "ok");
         payload.put("server", statusSnapshot.getSnapshot());
+        companionManager.getCompanion(command.botId())
+                .ifPresent(entity -> payload.put("companion", entity.toStatusMap()));
         bridgeManager.publishEvent(BridgeEvent.forBot(BridgeEventType.BOT_STATUS, world, command.botId(), payload));
     }
 
@@ -87,18 +94,31 @@ public final class CommandRouter {
         bridgeManager.publishEvent(BridgeEvent.forBot(BridgeEventType.BOT_STATUS, world, command.botId(), payload));
     }
 
-    private void handleUnsupported(BridgeCommand command) {
-        LOGGER.info("Action '{}' for bot '{}' is queued for Stage 2/3 companion controllers.",
-                command.action(), command.botId());
+    private void handleCompanionAction(MinecraftServer server, BridgeCommand command) {
+        ActionResult result = companionManager.executeAction(server, command.botId(), command.action(), command.arg());
         WorldContext world = bridgeManager.getActiveWorld();
         if (world == null) {
             return;
         }
-        Map<String, Object> payload = Map.of(
-                "command_id", command.commandId(),
-                "status", "unsupported_action",
-                "action", command.action()
-        );
+
+        if (!result.handled()) {
+            LOGGER.info("Action '{}' for bot '{}' is queued for Stage 3 survival controllers.",
+                    command.action(), command.botId());
+            Map<String, Object> payload = Map.of(
+                    "command_id", command.commandId(),
+                    "status", "unsupported_action",
+                    "action", command.action()
+            );
+            bridgeManager.publishEvent(BridgeEvent.forBot(BridgeEventType.BOT_STATUS, world, command.botId(), payload));
+            return;
+        }
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("command_id", command.commandId());
+        payload.put("action", command.action());
+        payload.put("ok", result.ok());
+        payload.put("status", result.message());
+        payload.put("data", result.data());
         bridgeManager.publishEvent(BridgeEvent.forBot(BridgeEventType.BOT_STATUS, world, command.botId(), payload));
     }
 

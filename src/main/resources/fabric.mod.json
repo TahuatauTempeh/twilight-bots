@@ -15,6 +15,9 @@
   "entrypoints": {
     "main": [
       "com.twilight.bots.TwilightBotsMod"
+    ],
+    "client": [
+      "com.twilight.bots.client.TwilightBotsClientMod"
     ]
   },
   "depends": {

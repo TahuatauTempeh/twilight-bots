@@ -5,17 +5,21 @@ import com.twilight.bots.bridge.BridgeEventType;
 import com.twilight.bots.bridge.BridgeManager;
 import com.twilight.bots.bridge.LocalHttpTransport;
 import com.twilight.bots.bridge.SupabaseRelayTransport;
+import com.twilight.bots.companion.CompanionManager;
+import com.twilight.bots.companion.CompanionRegistry;
 import com.twilight.bots.config.ConfigManager;
 import com.twilight.bots.config.TwilightConfig;
 import com.twilight.bots.game.CommandRouter;
 import com.twilight.bots.game.MinecraftEventBridge;
 import com.twilight.bots.game.ServerStatusSnapshot;
+import com.twilight.bots.game.TwilightCommands;
 import com.twilight.bots.world.HostType;
 import com.twilight.bots.world.WorldContext;
 import com.twilight.bots.world.WorldContextManager;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
@@ -40,18 +44,27 @@ public final class TwilightBotsMod implements ModInitializer {
     private final MinecraftEventBridge eventBridge = new MinecraftEventBridge(bridgeManager);
 
     private TwilightConfig config;
+    private CompanionManager companionManager;
     private CommandRouter commandRouter;
     private int tickCounter = 0;
 
     @Override
     public void onInitialize() {
+        CompanionRegistry.register();
+
         ConfigManager configManager = new ConfigManager(FabricLoader.getInstance().getConfigDir());
         this.config = configManager.loadOrCreate();
-        this.commandRouter = new CommandRouter(config, bridgeManager, statusSnapshot);
+        this.companionManager = new CompanionManager(config);
+        this.commandRouter = new CommandRouter(config, bridgeManager, statusSnapshot, companionManager);
 
         bridgeManager.registerTransport(new LocalHttpTransport(config, bridgeManager, statusSnapshot::getSnapshot));
         bridgeManager.registerTransport(new SupabaseRelayTransport(config.getSupabaseBridge()));
         eventBridge.registerHooks();
+        TwilightCommands.register(companionManager, bridgeManager);
+
+        // Spawn autoJoin companions when the first player joins so bots appear right beside them.
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) ->
+                companionManager.autoJoinConfiguredBots(server));
 
         LOGGER.info("Initialized {} (bots enabled={}, localBridge={}, supabaseBridge={})",
                 MOD_ID,
@@ -67,7 +80,7 @@ public final class TwilightBotsMod implements ModInitializer {
     private void onServerStarted(MinecraftServer server) {
         this.tickCounter = 0;
         eventBridge.resetWorldState();
-        statusSnapshot.updateFromServer(server);
+        statusSnapshot.updateFromServer(server, companionManager);
 
         WorldContext worldContext = worldContextManager.resolveForServer(server);
         bridgeManager.start(worldContext);
@@ -92,7 +105,7 @@ public final class TwilightBotsMod implements ModInitializer {
         tickCounter++;
         if (tickCounter >= PERIODIC_CHECK_INTERVAL_TICKS) {
             tickCounter = 0;
-            statusSnapshot.updateFromServer(server);
+            statusSnapshot.updateFromServer(server, companionManager);
             checkHostModeChange(server);
             eventBridge.pollEnvironmentTransitions(server);
         }
@@ -130,6 +143,7 @@ public final class TwilightBotsMod implements ModInitializer {
                     Map.of("world_name", worldContext.worldName())
             ));
         }
+        companionManager.despawnAll();
         bridgeManager.stop();
         statusSnapshot.clear();
         eventBridge.resetWorldState();
@@ -142,5 +156,9 @@ public final class TwilightBotsMod implements ModInitializer {
 
     public BridgeManager getBridgeManager() {
         return bridgeManager;
+    }
+
+    public CompanionManager getCompanionManager() {
+        return companionManager;
     }
 }
