@@ -2,9 +2,12 @@ package com.twilight.bots.game;
 
 import com.twilight.bots.companion.CompanionEntity;
 import com.twilight.bots.companion.CompanionManager;
+import com.twilight.bots.companion.survival.BasicCrafter;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.GatherHint;
+import com.twilight.bots.companion.survival.MovementAssist;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
@@ -36,11 +39,20 @@ public final class NaturalChatCommandParser {
     private static final Pattern CRAFT_PATTERN = Pattern.compile(
             "\\b(?:craft|make)\\s+(?:me\\s+)?(?:a\\s+|an\\s+|some\\s+|the\\s+)?([a-z0-9_]+(?:\\s+[a-z0-9_]+)?)"
     );
-    private static final Pattern PLACE_PATTERN = Pattern.compile(
-            "\\b(?:place|put\\s+down)\\s+(?:a\\s+|an\\s+|the\\s+)?([a-z0-9_]+(?:\\s+table)?)"
+    private static final Pattern PILLAR_PATTERN = Pattern.compile(
+            "\\b(?:pillar\\s+up|pillar|build\\s+up|(?:place|put|stack)\\s+(?:some\\s+|a\\s+|the\\s+|\\d{1,2}\\s+)?(?:blocks?|logs?|wood|dirt|cobblestone|planks)\\s+under\\s+(?:you|yourself|your\\s+feet))\\b"
     );
-    private static final Pattern DROP_PATTERN = Pattern.compile(
-            "\\bdrop\\s+(?:your\\s+|the\\s+)?([a-z0-9_]+(?:\\s+\\d{1,2})?)"
+    private static final Pattern PLACE_COUNT_FIRST_PATTERN = Pattern.compile(
+            "\\b(?:place|put\\s+down|put)\\s+(\\d{1,2})\\s+([a-z0-9_]+(?:\\s+table)?)"
+    );
+    private static final Pattern PLACE_ITEM_FIRST_PATTERN = Pattern.compile(
+            "\\b(?:place|put\\s+down)\\s+(?:(some|a|an|the|your)\\s+)?([a-z0-9_]+(?:\\s+table)?)(?:\\s+(\\d{1,2}))?"
+    );
+    private static final Pattern GIVE_DROP_COUNT_FIRST_PATTERN = Pattern.compile(
+            "\\b(?:give|drop|toss|throw|hand)\\s+(?:me\\s+)?(?:your\\s+|the\\s+)?(\\d{1,2})\\s+([a-z0-9_]+)"
+    );
+    private static final Pattern GIVE_DROP_ITEM_FIRST_PATTERN = Pattern.compile(
+            "\\b(?:give|drop|toss|throw|hand)\\s+(?:me\\s+)?(?:(all(?:\\s+(?:your|the))?|some|a|an|your|the)\\s+)?([a-z0-9_]+)(?:\\s+(\\d{1,2}))?"
     );
 
     private NaturalChatCommandParser() {
@@ -132,12 +144,35 @@ public final class NaturalChatCommandParser {
                             botId, normalized, req.count(), parsed.singleTreeMode(), parsed.spatialHint());
                     executedAny = true;
                 }
+            } else if ("drop".equals(parsed.action())) {
+                if (companion.level() instanceof ServerLevel level) {
+                    CompanionManager.DropRequest drop = CompanionManager.parseDropArg(parsed.arg());
+                    int dropped = companion.dropItemsToward(level, drop.itemQuery(), drop.count(), sender.position());
+                    LOGGER.info("[NaturalChat] {} -> drop {} (count={}, dropped={})",
+                            botId, drop.itemQuery(), drop.count(), dropped);
+                    if (dropped > 0) {
+                        executedAny = true;
+                    }
+                }
+            } else if ("pillar_and_chop".equals(parsed.action())) {
+                if (companion.level() instanceof ServerLevel level) {
+                    boolean pillared = MovementAssist.tryPillarUp(level, companion);
+                    companion.clearPendingFollowUps();
+                    companion.startGatherTask("log", 24, true, parsed.spatialHint(),
+                            resolveFocusPoint(parsed.spatialHint(), sender, companion));
+                    companion.notifyStatusChanged();
+                    LOGGER.info("[NaturalChat] {} -> pillar_and_chop (pillared={})", botId, pillared);
+                    executedAny = true;
+                }
             } else {
                 boolean isOwner = manager.canPlayerControlInvite(botId, senderName, server.isDedicatedServer(), false);
                 var result = manager.executeAction(server, botId, parsed.action(), parsed.arg(), isOwner);
                 if (result.handled() && result.ok()) {
                     LOGGER.info("[NaturalChat] {} -> {} {}", botId, parsed.action(), parsed.arg());
                     executedAny = true;
+                } else {
+                    LOGGER.info("[NaturalChat] {} -> {} {} failed ({})",
+                            botId, parsed.action(), parsed.arg(), result.message());
                 }
             }
         }
@@ -151,7 +186,73 @@ public final class NaturalChatCommandParser {
         String lower = rawMessage.trim().toLowerCase(Locale.ROOT);
         GatherHint hint = detectSpatialHint(lower);
 
-        // 1. Tree / wood chopping ("mine a tree", "chop the tree by the water", "mine 8 oak logs")
+        // 0. Pillar / place blocks under yourself (optionally chained with chopping a tall tree!)
+        if (PILLAR_PATTERN.matcher(lower).find()) {
+            boolean alsoChopTree = lower.matches(".*\\b(tree|logs?|wood|chop|cut)\\b.*");
+            if (alsoChopTree) {
+                return Optional.of(new ParsedChatAction("pillar_and_chop", "log 24", true, hint));
+            }
+            return Optional.of(ParsedChatAction.simple("pillar", "1"));
+        }
+
+        // 1. Give / Drop / Toss items ("give me 1 log", "drop 3 logs", "give me your logs", "drop all")
+        Matcher giveCountFirst = GIVE_DROP_COUNT_FIRST_PATTERN.matcher(lower);
+        if (giveCountFirst.find()) {
+            String countStr = giveCountFirst.group(1);
+            String item = giveCountFirst.group(2).trim();
+            if (!isIgnoredDropWord(item)) {
+                return Optional.of(ParsedChatAction.simple("drop", item + " " + countStr));
+            }
+        }
+        Matcher giveItemFirst = GIVE_DROP_ITEM_FIRST_PATTERN.matcher(lower);
+        if (giveItemFirst.find()) {
+            String determiner = giveItemFirst.group(1);
+            String item = giveItemFirst.group(2).trim();
+            String countStr = giveItemFirst.group(3);
+            if (determiner != null && determiner.startsWith("all")) {
+                return Optional.of(ParsedChatAction.simple("drop", isIgnoredDropWord(item) ? "all" : item + " 64"));
+            }
+            if (!isIgnoredDropWord(item)) {
+                if ("all".equals(item) || "everything".equals(item)) {
+                    return Optional.of(ParsedChatAction.simple("drop", "all"));
+                }
+                if (countStr != null) {
+                    return Optional.of(ParsedChatAction.simple("drop", item + " " + countStr));
+                }
+                int inferredCount = ("a".equals(determiner) || "an".equals(determiner)) ? 1
+                        : ("some".equals(determiner) ? 4 : 64);
+                return Optional.of(ParsedChatAction.simple("drop", item + " " + inferredCount));
+            }
+        }
+
+        // 2. Place block(s) on the floor / nearby ("place the logs on the floor", "place 3 logs", "place crafting table")
+        Matcher placeCountFirst = PLACE_COUNT_FIRST_PATTERN.matcher(lower);
+        if (placeCountFirst.find()) {
+            String countStr = placeCountFirst.group(1);
+            String target = BasicCrafter.normalizeCraftTarget(placeCountFirst.group(2));
+            if (isValidPlaceTarget(target)) {
+                return Optional.of(ParsedChatAction.simple("place", target + " " + countStr));
+            }
+        }
+        Matcher placeItemFirst = PLACE_ITEM_FIRST_PATTERN.matcher(lower);
+        if (placeItemFirst.find()) {
+            String determiner = placeItemFirst.group(1);
+            String rawTarget = placeItemFirst.group(2).trim();
+            String countStr = placeItemFirst.group(3);
+            String target = BasicCrafter.normalizeCraftTarget(rawTarget);
+            if (isValidPlaceTarget(target)) {
+                if (countStr != null) {
+                    return Optional.of(ParsedChatAction.simple("place", target + " " + countStr));
+                }
+                boolean looksPlural = (rawTarget.endsWith("s") && !rawTarget.equals("glass") && !rawTarget.equals("moss"))
+                        || "some".equals(determiner);
+                boolean looksSingular = "a".equals(determiner) || "an".equals(determiner);
+                int count = (!looksSingular && looksPlural) ? 6 : 1;
+                return Optional.of(ParsedChatAction.simple("place", target + " " + count));
+            }
+        }
+
+        // 3. Tree / wood chopping ("mine a tree", "chop the tree by the water", "mine 8 oak logs")
         boolean hasGatherVerb = lower.matches(".*\\b(mine|chop|cut|gather|get|collect)\\b.*");
         boolean mentionsTree = lower.matches(".*\\b(tree|trees|wood|logs?|oak_log|birch_log|spruce_log)\\b.*");
         if (hasGatherVerb && mentionsTree) {
@@ -168,7 +269,7 @@ public final class NaturalChatCommandParser {
             return Optional.of(new ParsedChatAction("mine", block + " " + count, singleTree, hint));
         }
 
-        // 2. General block/ore mining ("mine cobblestone", "mine 10 stone", "mine coal", "mine iron")
+        // 4. General block/ore mining ("mine cobblestone", "mine 10 stone", "mine coal", "mine iron")
         Matcher mineMatcher = MINE_WORD_PATTERN.matcher(lower);
         if (mineMatcher.find()) {
             String rawWord = mineMatcher.group(1);
@@ -187,28 +288,13 @@ public final class NaturalChatCommandParser {
             }
         }
 
-        // 3. Place block ("place crafting table", "put down a torch")
-        Matcher placeMatcher = PLACE_PATTERN.matcher(lower);
-        if (placeMatcher.find()) {
-            String target = placeMatcher.group(1).trim().replace(' ', '_');
-            if (target.length() >= 3 && !"it".equals(target) && !"that".equals(target)) {
-                return Optional.of(ParsedChatAction.simple("place", target));
-            }
-        }
-
-        // 4. Craft item ("craft a wooden sword", "make a crafting table", "craft pickaxe")
+        // 5. Craft item ("craft a wooden sword", "make a crafting table", "craft pickaxe")
         Matcher craftMatcher = CRAFT_PATTERN.matcher(lower);
         if (craftMatcher.find()) {
             String target = trimTrailingFiller(craftMatcher.group(1).trim());
             if (target.length() >= 3 && !target.equals("sense")) {
                 return Optional.of(ParsedChatAction.simple("craft", target.replace(' ', '_')));
             }
-        }
-
-        // 5. Drop item
-        Matcher dropMatcher = DROP_PATTERN.matcher(lower);
-        if (dropMatcher.find()) {
-            return Optional.of(ParsedChatAction.simple("drop", dropMatcher.group(1).trim()));
         }
 
         // 6. Movement & survival orders
@@ -280,6 +366,21 @@ public final class NaturalChatCommandParser {
 
     private static String trimTrailingFiller(String raw) {
         return raw.replaceAll("\\s+(please|now|for|me|tahucchi|waguri|madoka)$", "").trim();
+    }
+
+    private static boolean isValidPlaceTarget(String target) {
+        return target != null && target.length() >= 3
+                && !"that".equals(target) && !"this".equals(target)
+                && !"here".equals(target) && !"there".equals(target)
+                && !"down".equals(target) && !"some".equals(target);
+    }
+
+    private static boolean isIgnoredDropWord(String word) {
+        return word == null || word.length() < 3
+                || "that".equals(word) || "this".equals(word)
+                || "down".equals(word) || "here".equals(word)
+                || "there".equals(word) || "some".equals(word)
+                || "your".equals(word) || "the".equals(word);
     }
 
     private static boolean containsWord(String text, String word) {

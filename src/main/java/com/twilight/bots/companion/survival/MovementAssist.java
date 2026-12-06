@@ -50,12 +50,13 @@ public final class MovementAssist {
             return false;
         }
         BlockPos feet = companion.blockPosition();
+        BlockPos head = feet.above();
         BlockPos headAbove = feet.above(2);
-        if (!level.getBlockState(feet.above()).isAir() || !level.getBlockState(headAbove).isAir()) {
-            // Try clearing blocking leaves overhead first
-            if (!tryClearSoftObstacle(level, companion, headAbove)) {
-                return false;
-            }
+        if (!level.getBlockState(head).isAir() && !tryClearSoftObstacle(level, companion, head)) {
+            return false;
+        }
+        if (!level.getBlockState(headAbove).isAir() && !tryClearSoftObstacle(level, companion, headAbove)) {
+            return false;
         }
         if (!level.getBlockState(feet).canBeReplaced()) {
             return false;
@@ -105,22 +106,46 @@ public final class MovementAssist {
             return false;
         }
         String lower = itemId.trim().toLowerCase();
-        return PREFERRED_PILLAR_BLOCKS.contains(lower) || lower.endsWith("_planks");
+        return PREFERRED_PILLAR_BLOCKS.contains(lower)
+                || lower.endsWith("_planks")
+                || lower.endsWith("_log")
+                || lower.endsWith("_stem");
     }
 
     private static Block consumePillarBlock(CompanionEntity companion) {
         SimpleContainer container = companion.getBackpack().getContainer();
+        int fallbackIndex = -1;
+        Block fallbackBlock = null;
+
         for (int i = 0; i < container.getContainerSize(); i++) {
             ItemStack stack = container.getItem(i);
             if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem blockItem)) {
                 continue;
             }
-            String id = CompanionInventory.getItemId(stack);
+            String id = CompanionInventory.getItemId(stack).toLowerCase();
             if (isPillarCandidateId(id)) {
                 container.removeItem(i, 1);
                 return blockItem.getBlock();
             }
+            if (fallbackIndex < 0 && isSafeFallbackBlockId(id)) {
+                fallbackIndex = i;
+                fallbackBlock = blockItem.getBlock();
+            }
+        }
+        if (fallbackIndex >= 0 && fallbackBlock != null) {
+            container.removeItem(fallbackIndex, 1);
+            return fallbackBlock;
         }
         return null;
+    }
+
+    private static boolean isSafeFallbackBlockId(String id) {
+        return !id.contains("crafting_table")
+                && !id.contains("furnace")
+                && !id.contains("bed")
+                && !id.contains("chest")
+                && !id.contains("tnt")
+                && !id.contains("torch")
+                && !id.contains("sapling");
     }
 }
