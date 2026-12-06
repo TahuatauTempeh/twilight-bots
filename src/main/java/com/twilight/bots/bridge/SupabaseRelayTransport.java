@@ -253,10 +253,23 @@ public final class SupabaseRelayTransport implements BridgeTransport {
                 .header("Authorization", "Bearer " + config.getApiKey());
     }
 
-    private String normalizedBaseUrl() {
-        String url = config.getUrl();
+    String normalizedBaseUrl() {
+        return normalizeSupabaseBaseUrl(config.getUrl());
+    }
+
+    public static String normalizeSupabaseBaseUrl(String rawUrl) {
+        if (rawUrl == null) {
+            return "";
+        }
+        String url = rawUrl.trim();
         while (url.endsWith("/")) {
             url = url.substring(0, url.length() - 1);
+        }
+        if (url.toLowerCase().endsWith("/rest/v1")) {
+            url = url.substring(0, url.length() - "/rest/v1".length());
+            while (url.endsWith("/")) {
+                url = url.substring(0, url.length() - 1);
+            }
         }
         return url;
     }

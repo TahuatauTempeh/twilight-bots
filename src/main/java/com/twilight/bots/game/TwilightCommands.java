@@ -7,8 +7,10 @@ import com.twilight.bots.companion.CompanionEntity;
 import com.twilight.bots.companion.CompanionManager;
 import com.twilight.bots.world.WorldContext;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.Map;
@@ -16,8 +18,8 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Registers the in-game /twilight command for spawning, listing, despawning,
- * and testing AI companions directly from Minecraft chat.
+ * Registers the in-game /twilight command for inviting, dismissing, listing,
+ * and controlling AI companions with server-side owner verification.
  */
 public final class TwilightCommands {
     private TwilightCommands() {
@@ -29,41 +31,32 @@ public final class TwilightCommands {
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
                 dispatcher.register(Commands.literal("twilight")
+                        .then(Commands.literal("invite")
+                                .then(Commands.argument("bot_id", StringArgumentType.word())
+                                        .executes(ctx -> handleInvite(
+                                                ctx.getSource(), companionManager,
+                                                StringArgumentType.getString(ctx, "bot_id")))))
                         .then(Commands.literal("spawn")
                                 .then(Commands.argument("bot_id", StringArgumentType.word())
-                                        .executes(ctx -> {
-                                            String botId = StringArgumentType.getString(ctx, "bot_id");
-                                            Vec3 spawnPos = ctx.getSource().getPosition().add(1.5, 0.0, 1.5);
-                                            Optional<CompanionEntity> spawned = companionManager.spawn(
-                                                    ctx.getSource().getServer(), botId, spawnPos);
-                                            if (spawned.isPresent()) {
-                                                ctx.getSource().sendSuccess(
-                                                        () -> Component.literal("[Twilight] Spawned bot: " + botId),
-                                                        false);
-                                                return 1;
-                                            }
-                                            ctx.getSource().sendFailure(
-                                                    Component.literal("[Twilight] Failed to spawn bot: " + botId));
-                                            return 0;
-                                        })))
+                                        .executes(ctx -> handleInvite(
+                                                ctx.getSource(), companionManager,
+                                                StringArgumentType.getString(ctx, "bot_id")))))
+                        .then(Commands.literal("dismiss")
+                                .then(Commands.argument("bot_id", StringArgumentType.word())
+                                        .executes(ctx -> handleDismiss(
+                                                ctx.getSource(), companionManager,
+                                                StringArgumentType.getString(ctx, "bot_id")))))
                         .then(Commands.literal("despawn")
                                 .then(Commands.argument("bot_id", StringArgumentType.word())
-                                        .executes(ctx -> {
-                                            String botId = StringArgumentType.getString(ctx, "bot_id");
-                                            boolean removed = companionManager.despawn(botId);
-                                            ctx.getSource().sendSuccess(
-                                                    () -> Component.literal(removed
-                                                            ? "[Twilight] Despawned bot: " + botId
-                                                            : "[Twilight] Bot was not active: " + botId),
-                                                    false);
-                                            return removed ? 1 : 0;
-                                        })))
+                                        .executes(ctx -> handleDismiss(
+                                                ctx.getSource(), companionManager,
+                                                StringArgumentType.getString(ctx, "bot_id")))))
                         .then(Commands.literal("list")
                                 .executes(ctx -> {
                                     Map<String, CompanionEntity> active = companionManager.getActiveCompanions();
                                     if (active.isEmpty()) {
                                         ctx.getSource().sendSuccess(
-                                                () -> Component.literal("[Twilight] No active bots spawned."),
+                                                () -> Component.literal("[Twilight] No active bots invited right now."),
                                                 false);
                                         return 1;
                                     }
@@ -113,16 +106,61 @@ public final class TwilightCommands {
         );
     }
 
+    private static boolean isAuthorizedOwner(CommandSourceStack source, CompanionManager manager, String botId) {
+        ServerPlayer player = source.getPlayer();
+        boolean isConsole = (player == null);
+        String playerName = player != null ? player.getName().getString() : "";
+        boolean isDedicated = source.getServer().isDedicatedServer();
+        return manager.canPlayerControlInvite(botId, playerName, isDedicated, isConsole);
+    }
+
+    private static int handleInvite(CommandSourceStack source, CompanionManager manager, String botId) {
+        if (!isAuthorizedOwner(source, manager, botId)) {
+            source.sendFailure(Component.literal(
+                    "[Twilight] Only " + manager.getRequiredOwnerName(botId) + " can invite " + botId + "!"));
+            return 0;
+        }
+        Vec3 spawnPos = source.getPosition().add(1.5, 0.0, 1.5);
+        Optional<CompanionEntity> spawned = manager.spawn(source.getServer(), botId, spawnPos);
+        if (spawned.isPresent()) {
+            source.sendSuccess(() -> Component.literal("[Twilight] Invited " + botId + " into the world."), false);
+            return 1;
+        }
+        source.sendFailure(Component.literal("[Twilight] Failed to invite bot: " + botId));
+        return 0;
+    }
+
+    private static int handleDismiss(CommandSourceStack source, CompanionManager manager, String botId) {
+        if (!isAuthorizedOwner(source, manager, botId)) {
+            source.sendFailure(Component.literal(
+                    "[Twilight] Only " + manager.getRequiredOwnerName(botId) + " can dismiss " + botId + "!"));
+            return 0;
+        }
+        boolean removed = manager.despawn(botId);
+        source.sendSuccess(
+                () -> Component.literal(removed
+                        ? "[Twilight] Dismissed " + botId + "."
+                        : "[Twilight] " + botId + " is not currently in the world."),
+                false);
+        return removed ? 1 : 0;
+    }
+
     private static int executeInlineAction(
-            net.minecraft.commands.CommandSourceStack source,
+            CommandSourceStack source,
             CompanionManager companionManager,
             String botId,
             String action,
             String arg
     ) {
-        ActionResult result = companionManager.executeAction(source.getServer(), botId, action, arg);
+        boolean ownerAuthorized = isAuthorizedOwner(source, companionManager, botId);
+        ActionResult result = companionManager.executeAction(source.getServer(), botId, action, arg, ownerAuthorized);
         if (!result.handled()) {
             source.sendFailure(Component.literal("[Twilight] Unknown action: " + action));
+            return 0;
+        }
+        if (!result.ok() && "invite_required".equals(result.message())) {
+            source.sendFailure(Component.literal(
+                    "[Twilight] " + botId + " must be invited by " + companionManager.getRequiredOwnerName(botId) + " first!"));
             return 0;
         }
         source.sendSuccess(

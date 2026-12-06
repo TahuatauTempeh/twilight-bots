@@ -38,6 +38,8 @@ public final class TwilightBotsMod implements ModInitializer {
 
     private static final int PERIODIC_CHECK_INTERVAL_TICKS = 40;
 
+    private static volatile TwilightBotsMod instance;
+
     private final WorldContextManager worldContextManager = new WorldContextManager();
     private final BridgeManager bridgeManager = new BridgeManager();
     private final ServerStatusSnapshot statusSnapshot = new ServerStatusSnapshot();
@@ -50,6 +52,7 @@ public final class TwilightBotsMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        instance = this;
         CompanionRegistry.register();
 
         ConfigManager configManager = new ConfigManager(FabricLoader.getInstance().getConfigDir());
@@ -63,6 +66,38 @@ public final class TwilightBotsMod implements ModInitializer {
                         world,
                         companion.getBotId(),
                         companion.toStatusMap()
+                ));
+            }
+        });
+        this.companionManager.setJoinListener(companion -> {
+            WorldContext world = bridgeManager.getActiveWorld();
+            if (world != null) {
+                bridgeManager.publishEvent(BridgeEvent.forBot(
+                        BridgeEventType.BOT_JOINED,
+                        world,
+                        companion.getBotId(),
+                        Map.of(
+                                "bot_id", companion.getBotId(),
+                                "display_name", companion.getCustomName() != null
+                                        ? companion.getCustomName().getString()
+                                        : companion.getBotId(),
+                                "world_name", world.worldName(),
+                                "host_type", world.hostType().getWireName()
+                        )
+                ));
+            }
+        });
+        this.companionManager.setLeaveListener(botId -> {
+            WorldContext world = bridgeManager.getActiveWorld();
+            if (world != null) {
+                bridgeManager.publishEvent(BridgeEvent.forBot(
+                        BridgeEventType.BOT_LEFT,
+                        world,
+                        botId,
+                        Map.of(
+                                "bot_id", botId,
+                                "world_name", world.worldName()
+                        )
                 ));
             }
         });
@@ -159,6 +194,10 @@ public final class TwilightBotsMod implements ModInitializer {
         statusSnapshot.clear();
         eventBridge.resetWorldState();
         LOGGER.info("{} stopped cleanly.", MOD_ID);
+    }
+
+    public static TwilightBotsMod getInstance() {
+        return instance;
     }
 
     public TwilightConfig getConfig() {
