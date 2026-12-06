@@ -124,6 +124,8 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 | `player_death` | Broadcast | `player`, `player_uuid`, `cause`, `x`, `y`, `z` |
 | `nightfall` | Broadcast | `overworld_time`, `is_dark_outside` |
 | `low_health` | Per-bot | Companion status snapshot (rate-limited to once per 30s) |
+| `bot_joined` | Per-bot | `bot_id`, `display_name`, `world_name`, `host_type` (emitted when owner invites bot) |
+| `bot_left` | Per-bot | `bot_id`, `world_name` (emitted when owner dismisses bot) |
 | `bot_status` | Per-bot | Command execution result, `pong`, or live status snapshot |
 
 ---
@@ -158,11 +160,14 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 
 ---
 
-## 7. In-Game Commands (`/twilight`)
+## 7. Owner-Only Invite UI & In-Game Commands (`/twilight`)
 
-Players can also manage or test bots directly from Minecraft chat:
-- `/twilight spawn <bot_id>`
-- `/twilight despawn <bot_id>`
-- `/twilight list`
-- `/twilight world`
-- `/twilight action <bot_id> <action> [arg]`
+When a bot has `"inviteOnly": true` in `config/twilight-bots.json`, it will **not** auto-join or spawn from external bridge commands until its configured `owner` invites it:
+- **Pause Menu (`Esc`):** Click **Twilight Bots** (top-right) to open the Invite / Dismiss menu.
+- **Keybind:** Press **`K`** in-game (configurable in Controls → *Twilight Bots*) to open the Invite menu directly.
+- **Chat Commands:**
+  - `/twilight invite <bot_id>` (alias: `/twilight spawn <bot_id>`) — owner-only
+  - `/twilight dismiss <bot_id>` (alias: `/twilight despawn <bot_id>`) — owner-only
+  - `/twilight list`
+  - `/twilight world`
+  - `/twilight action <bot_id> <action> [arg]`
