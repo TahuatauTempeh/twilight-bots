@@ -11,7 +11,11 @@ import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.util.DefaultRandomPos;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BedPart;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.Comparator;
@@ -66,10 +70,10 @@ public final class CompanionSurvivalGoal extends Goal {
             return true;
         }
 
-        // Autonomous bed rest at night when roaming safely near a bed
-        if (mode == CompanionMode.ROAM && level.isDarkOutside() && !companion.isSitting()) {
+        // Autonomous bed rest at night or thunderstorm when roaming safely near an unoccupied bed
+        if (mode == CompanionMode.ROAM && canSleepNow(level) && !companion.isSitting()) {
             targetBedPos = findNearestBed(level, companion.blockPosition());
-            return targetBedPos != null;
+            return targetBedPos != null && isBedSafeFromMonsters(level, targetBedPos);
         }
 
         return false;
@@ -81,12 +85,12 @@ public final class CompanionSurvivalGoal extends Goal {
             return false;
         }
         if (companion.isSleeping()) {
-            return level.isDarkOutside() && companion.getMode() != CompanionMode.FOLLOW && companion.getMode() != CompanionMode.MINE;
+            return canSleepNow(level) && companion.getMode() != CompanionMode.FOLLOW && companion.getMode() != CompanionMode.MINE;
         }
         if (activeHostile != null && activeHostile.isAlive() && companion.distanceToSqr(activeHostile) <= GUARD_RANGE * GUARD_RANGE) {
             return true;
         }
-        return targetBedPos != null && level.isDarkOutside() && (companion.getMode() == CompanionMode.SLEEP || companion.getMode() == CompanionMode.ROAM);
+        return targetBedPos != null && canSleepNow(level) && (companion.getMode() == CompanionMode.SLEEP || companion.getMode() == CompanionMode.ROAM);
     }
 
     @Override
@@ -111,7 +115,7 @@ public final class CompanionSurvivalGoal extends Goal {
         }
 
         if (companion.isSleeping()) {
-            if (!level.isDarkOutside()) {
+            if (!canSleepNow(level)) {
                 companion.stopSleeping();
                 if (companion.getMode() == CompanionMode.SLEEP) {
                     companion.setMode(CompanionMode.ROAM);
@@ -163,18 +167,41 @@ public final class CompanionSurvivalGoal extends Goal {
     }
 
     private void tickWalkToBed(ServerLevel level, BlockPos bedPos) {
-        if (!(level.getBlockState(bedPos).getBlock() instanceof BedBlock)) {
+        BlockState state = level.getBlockState(bedPos);
+        if (!(state.getBlock() instanceof BedBlock) || state.getValue(AbstractBedBlock.OCCUPIED)) {
             targetBedPos = null;
             return;
         }
-        double distSq = companion.distanceToSqr(Vec3.atCenterOf(bedPos));
-        if (distSq <= 4.0) {
+        if (!isBedSafeFromMonsters(level, bedPos)) {
+            if (companion.getMode() == CompanionMode.SLEEP) {
+                companion.sayInChat("can't sleep, monsters nearby.");
+                companion.setMode(CompanionMode.ROAM);
+            }
+            targetBedPos = null;
+            return;
+        }
+        Vec3 bedCenter = Vec3.atCenterOf(bedPos);
+        companion.getLookControl().setLookAt(bedCenter.x, bedCenter.y, bedCenter.z);
+        double distSq = companion.distanceToSqr(bedCenter);
+        if (distSq <= 5.0) {
             companion.getNavigation().stop();
             companion.startSleeping(bedPos);
         } else if (navCooldown <= 0) {
             companion.getNavigation().moveTo(bedPos.getX() + 0.5, bedPos.getY(), bedPos.getZ() + 0.5, 1.0);
             navCooldown = 15;
         }
+    }
+
+    private static boolean canSleepNow(ServerLevel level) {
+        return level.isDarkOutside() || level.isThundering();
+    }
+
+    private static boolean isBedSafeFromMonsters(ServerLevel level, BlockPos headPos) {
+        AABB monsterBox = new AABB(
+                headPos.getX() - 8.0, headPos.getY() - 5.0, headPos.getZ() - 8.0,
+                headPos.getX() + 8.0, headPos.getY() + 5.0, headPos.getZ() + 8.0
+        );
+        return level.getEntitiesOfClass(Monster.class, monsterBox, LivingEntity::isAlive).isEmpty();
     }
 
     private LivingEntity findThreat(ServerLevel level, double range) {
@@ -211,11 +238,19 @@ public final class CompanionSurvivalGoal extends Goal {
             for (int dy = -3; dy <= 3; dy++) {
                 for (int dz = -BED_SEARCH_RADIUS; dz <= BED_SEARCH_RADIUS; dz++) {
                     BlockPos pos = center.offset(dx, dy, dz);
-                    if (level.getBlockState(pos).getBlock() instanceof BedBlock) {
-                        double distSq = pos.distSqr(center);
-                        if (distSq < bestDistSq) {
-                            bestDistSq = distSq;
-                            best = pos;
+                    BlockState state = level.getBlockState(pos);
+                    if (state.getBlock() instanceof BedBlock && !state.getValue(AbstractBedBlock.OCCUPIED)) {
+                        // Resolve bed HEAD block (vanilla sleep requires head half!)
+                        BlockPos headPos = state.getValue(AbstractBedBlock.PART) == BedPart.HEAD
+                                ? pos
+                                : pos.relative(AbstractBedBlock.getConnectedDirection(state));
+                        BlockState headState = level.getBlockState(headPos);
+                        if (headState.getBlock() instanceof BedBlock && !headState.getValue(AbstractBedBlock.OCCUPIED)) {
+                            double distSq = headPos.distSqr(center);
+                            if (distSq < bestDistSq) {
+                                bestDistSq = distSq;
+                                best = headPos.immutable();
+                            }
                         }
                     }
                 }

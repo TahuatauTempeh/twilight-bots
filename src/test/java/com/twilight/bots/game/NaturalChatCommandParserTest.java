@@ -2,6 +2,7 @@ package com.twilight.bots.game;
 
 import com.twilight.bots.companion.CompanionInventory;
 import com.twilight.bots.companion.survival.BasicCrafter;
+import com.twilight.bots.companion.survival.BlockInteractionHelper;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.CompanionSmeltGoal;
 import com.twilight.bots.companion.survival.GatherHint;
@@ -183,5 +184,40 @@ class NaturalChatCommandParserTest {
         assertTrue(CompanionGatherGoal.requiresStonePickaxe("iron_ore"));
         assertFalse(CompanionGatherGoal.requiresStonePickaxe("cobblestone"));
         assertEquals("beef", CompanionSmeltGoal.normalizeSmeltQuery("steak"));
+    }
+
+    @Test
+    void parsesOneTorchDropThemClear5x5AndBreakTimeMath() {
+        var oneTorch = NaturalChatCommandParser.parse("can you make me one torch tahucchi?", "TahuAtauTempeh");
+        assertTrue(oneTorch.isPresent());
+        assertEquals("craft", oneTorch.get().action());
+        assertEquals("torch", oneTorch.get().arg());
+
+        var oneTorchNow = NaturalChatCommandParser.parse("can you make me one torch now tahucchi?", "TahuAtauTempeh");
+        assertTrue(oneTorchNow.isPresent());
+        assertEquals("craft", oneTorchNow.get().action());
+        assertEquals("torch", oneTorchNow.get().arg());
+
+        var fourTorches = NaturalChatCommandParser.parse("tahucchi craft 4 torches", "TahuAtauTempeh");
+        assertTrue(fourTorches.isPresent());
+        assertEquals("craft", fourTorches.get().action());
+        assertEquals("torch 4", fourTorches.get().arg());
+
+        var dropThem = NaturalChatCommandParser.parse("thank you. can you drop them to me tahucchi?", "TahuAtauTempeh");
+        assertTrue(dropThem.isPresent());
+        assertEquals("drop", dropThem.get().action());
+        assertEquals("__recent__ 64", dropThem.get().arg());
+
+        var clear5x5 = NaturalChatCommandParser.parse("can you clear a 5 x 5 area tahucchi?", "TahuAtauTempeh");
+        assertTrue(clear5x5.isPresent());
+        assertEquals("dig", clear5x5.get().action());
+        assertEquals("clear 5 5", clear5x5.get().arg());
+
+        // Real break time math: dirt with shovel is much faster than stone with bare hands
+        int dirtWithShovel = BlockInteractionHelper.computeBreakTicksFromParams(0.5F, 6.0F, true);
+        int stoneWithIronPick = BlockInteractionHelper.computeBreakTicksFromParams(1.5F, 6.0F, true);
+        int stoneBareHand = BlockInteractionHelper.computeBreakTicksFromParams(1.5F, 1.0F, false);
+        assertTrue(dirtWithShovel < stoneWithIronPick);
+        assertTrue(stoneWithIronPick < stoneBareHand);
     }
 }

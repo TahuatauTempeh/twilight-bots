@@ -76,6 +76,7 @@ public class CompanionEntity extends PathfinderMob {
     private String targetPlayerName = "";
     private String lookTargetName = "";
     private String attackTargetFilter = "";
+    private String lastGatheredQuery = "";
     private CompanionGatherGoal.GatherTask gatherTask;
     private CompanionCraftGoal.CraftTask craftTask;
     private CompanionChestGoal.ChestTask chestTask;
@@ -113,7 +114,12 @@ public class CompanionEntity extends PathfinderMob {
             if (this.level() instanceof ServerLevel && this.isAlive()) {
                 handlingBackpackChange = true;
                 try {
-                    EquipmentSelector.equipBestGear(this);
+                    CompanionMode activeMode = getMode();
+                    if (activeMode == CompanionMode.MINE || activeMode == CompanionMode.DIG || activeMode == CompanionMode.FARM) {
+                        EquipmentSelector.equipBestArmorAndShield(this);
+                    } else {
+                        EquipmentSelector.equipBestGear(this);
+                    }
                     notifyStatusChanged();
                 } finally {
                     handlingBackpackChange = false;
@@ -331,6 +337,14 @@ public class CompanionEntity extends PathfinderMob {
         this.attackTargetFilter = attackTargetFilter == null ? "" : attackTargetFilter.trim();
     }
 
+    public String getLastGatheredQuery() {
+        return lastGatheredQuery;
+    }
+
+    public void setLastGatheredQuery(String lastGatheredQuery) {
+        this.lastGatheredQuery = lastGatheredQuery == null ? "" : lastGatheredQuery.trim();
+    }
+
     public CompanionGatherGoal.GatherTask getGatherTask() {
         return gatherTask;
     }
@@ -419,7 +433,11 @@ public class CompanionEntity extends PathfinderMob {
     }
 
     public void startDigTask(CompanionDigGoal.DigStyle style, Direction direction, int length) {
-        this.digTask = new CompanionDigGoal.DigTask(style, direction, length);
+        startDigTask(style, direction, length, 3);
+    }
+
+    public void startDigTask(CompanionDigGoal.DigStyle style, Direction direction, int length, int width) {
+        this.digTask = new CompanionDigGoal.DigTask(style, direction, length, width);
         this.setMode(CompanionMode.DIG);
     }
 

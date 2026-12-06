@@ -38,7 +38,10 @@ public final class NaturalChatCommandParser {
             "\\b(?:mine|gather|chop|dig|get|collect)\\s+(?:some\\s+|a\\s+|an\\s+|the\\s+|me\\s+(?:some\\s+|a\\s+)?)?([a-z0-9_]+)(?:\\s+(\\d{1,2}))?"
     );
     private static final Pattern CRAFT_PATTERN = Pattern.compile(
-            "\\b(?:craft|make)\\s+(?:me\\s+)?(?:a\\s+|an\\s+|some\\s+|the\\s+)?([a-z0-9_]+(?:\\s+[a-z0-9_]+)?)"
+            "\\b(?:craft|make)\\s+(?:me\\s+)?(?:(a|an|some|the|one|two|three|four|five|six|seven|eight|nine|ten|\\d{1,2})\\s+)?([a-z0-9_]+(?:\\s+[a-z0-9_]+)?)"
+    );
+    private static final Pattern DROP_PRONOUN_PATTERN = Pattern.compile(
+            "\\b(?:give|drop|toss|throw|hand)\\s+(?:me\\s+)?(them|it|those|these)\\b"
     );
     private static final Pattern PILLAR_PATTERN = Pattern.compile(
             "\\b(?:pillar\\s+up|pillar|build\\s+up|(?:place|put|stack)\\s+(?:some\\s+|a\\s+|the\\s+|\\d{1,2}\\s+)?(?:blocks?|logs?|wood|dirt|cobblestone|planks)\\s+under\\s+(?:you|yourself|your\\s+feet))\\b"
@@ -65,7 +68,7 @@ public final class NaturalChatCommandParser {
             "\\b(?:smelt|cook)\\s+(?:some\\s+|all\\s+|your\\s+|the\\s+|a\\s+)?([a-z0-9_]+)?(?:\\s+(\\d{1,2}))?"
     );
     private static final Pattern DIG_PATTERN = Pattern.compile(
-            "\\b(?:dig\\s+(?:a\\s+)?(?:tunnel|forward|ahead|out)|clear\\s+(?:this\\s+|the\\s+)?area)\\b"
+            "\\b(?:dig\\s+(?:a\\s+)?(?:tunnel|forward|ahead|out)|clear\\s+(?:a\\s+|an\\s+|this\\s+|the\\s+)?(?:(\\d{1,2})\\s*(?:x|by)\\s*(\\d{1,2})\\s+)?area|clear\\s+(?:a\\s+)?(\\d{1,2})\\s*(?:x|by)\\s*(\\d{1,2}))\\b"
     );
     private static final Pattern FARM_PATTERN = Pattern.compile(
             "\\b(?:harvest|farm)\\s*(?:the\\s+|some\\s+|all\\s+)?([a-z0-9_]+)?"
@@ -163,13 +166,16 @@ public final class NaturalChatCommandParser {
             } else if ("drop".equals(parsed.action())) {
                 if (companion.level() instanceof ServerLevel level) {
                     CompanionManager.DropRequest drop = CompanionManager.parseDropArg(parsed.arg());
-                    int dropped = companion.dropItemsToward(level, drop.itemQuery(), drop.count(), sender.position());
+                    String query = "__recent__".equals(drop.itemQuery())
+                            ? (companion.getLastGatheredQuery().isBlank() ? "all" : companion.getLastGatheredQuery())
+                            : drop.itemQuery();
+                    int dropped = companion.dropItemsToward(level, query, drop.count(), sender.position());
                     LOGGER.info("[NaturalChat] {} -> drop {} (count={}, dropped={})",
-                            botId, drop.itemQuery(), drop.count(), dropped);
+                            botId, query, drop.count(), dropped);
                     if (dropped > 0) {
                         executedAny = true;
                     } else {
-                        companion.sayInChat("don't have any " + drop.itemQuery().replace('_', ' ') + " in my bag.");
+                        companion.sayInChat("don't have any " + query.replace('_', ' ') + " in my bag.");
                     }
                 }
             } else if ("dig".equals(parsed.action())) {
@@ -177,15 +183,20 @@ public final class NaturalChatCommandParser {
                 CompanionDigGoal.DigStyle style = isClear
                         ? CompanionDigGoal.DigStyle.CLEAR
                         : CompanionDigGoal.DigStyle.TUNNEL;
-                int length = 6;
+                int length = isClear ? 3 : 6;
+                int width = 3;
                 Matcher num = NUMBER_PATTERN.matcher(parsed.arg());
                 if (num.find()) {
                     length = Math.max(2, Math.min(12, Integer.parseInt(num.group(1))));
+                    if (isClear) {
+                        width = num.find() ? Math.max(2, Math.min(9, Integer.parseInt(num.group(1)))) : length;
+                    }
                 }
                 companion.clearPendingFollowUps();
-                companion.startDigTask(style, sender.getDirection(), length);
+                companion.startDigTask(style, sender.getDirection(), length, width);
                 companion.notifyStatusChanged();
-                LOGGER.info("[NaturalChat] {} -> dig {} (dir={}, len={})", botId, style, sender.getDirection(), length);
+                LOGGER.info("[NaturalChat] {} -> dig {} (dir={}, len={}, w={})",
+                        botId, style, sender.getDirection(), length, width);
                 executedAny = true;
             } else if ("pillar_and_chop".equals(parsed.action())) {
                 if (companion.level() instanceof ServerLevel level) {
@@ -271,12 +282,23 @@ public final class NaturalChatCommandParser {
             return Optional.of(ParsedChatAction.simple("smelt", target + " " + count));
         }
 
-        // 0d. Digging a tunnel or clearing an area ("dig a tunnel", "clear this area")
-        if (DIG_PATTERN.matcher(lower).find()) {
+        // 0d. Digging a tunnel or clearing an area ("dig a tunnel", "clear this area", "clear a 5 x 5 area")
+        Matcher digMatcher = DIG_PATTERN.matcher(lower);
+        if (digMatcher.find()) {
             boolean clear = lower.contains("clear");
+            if (clear) {
+                String d1 = digMatcher.group(1) != null ? digMatcher.group(1) : digMatcher.group(3);
+                String d2 = digMatcher.group(2) != null ? digMatcher.group(2) : digMatcher.group(4);
+                if (d1 != null && d2 != null) {
+                    int len = Math.max(2, Math.min(9, Integer.parseInt(d1)));
+                    int wid = Math.max(2, Math.min(9, Integer.parseInt(d2)));
+                    return Optional.of(ParsedChatAction.simple("dig", "clear " + len + " " + wid));
+                }
+                return Optional.of(ParsedChatAction.simple("dig", "clear"));
+            }
             Matcher num = NUMBER_PATTERN.matcher(lower);
             int len = num.find() ? Integer.parseInt(num.group(1)) : 6;
-            return Optional.of(ParsedChatAction.simple("dig", clear ? "clear" : "tunnel " + len));
+            return Optional.of(ParsedChatAction.simple("dig", "tunnel " + len));
         }
 
         // 0e. Farming / harvesting crops ("harvest crops", "farm wheat")
@@ -289,7 +311,10 @@ public final class NaturalChatCommandParser {
             return Optional.of(ParsedChatAction.simple("farm", filter));
         }
 
-        // 1. Give / Drop / Toss items ("give me 1 log", "drop 3 logs", "give me your logs", "drop all")
+        // 1. Give / Drop / Toss items ("give me 1 log", "drop them", "drop 3 logs", "give me your logs", "drop all")
+        if (DROP_PRONOUN_PATTERN.matcher(lower).find()) {
+            return Optional.of(ParsedChatAction.simple("drop", "__recent__ 64"));
+        }
         Matcher giveCountFirst = GIVE_DROP_COUNT_FIRST_PATTERN.matcher(lower);
         if (giveCountFirst.find()) {
             String countStr = giveCountFirst.group(1);
@@ -382,12 +407,16 @@ public final class NaturalChatCommandParser {
             }
         }
 
-        // 5. Craft item ("craft a wooden sword", "make a crafting table", "craft pickaxe")
+        // 5. Craft item ("craft a wooden sword", "make me one torch now", "craft 4 torches", "make a crafting table")
         Matcher craftMatcher = CRAFT_PATTERN.matcher(lower);
         if (craftMatcher.find()) {
-            String target = trimTrailingFiller(craftMatcher.group(1).trim());
+            String rawQty = craftMatcher.group(1);
+            String target = trimTrailingFiller(craftMatcher.group(2).trim());
+            int count = parseCountWord(rawQty, 1);
             if (target.length() >= 3 && !target.equals("sense")) {
-                return Optional.of(ParsedChatAction.simple("craft", target.replace(' ', '_')));
+                String normalizedItem = BasicCrafter.normalizeCraftTarget(target);
+                String craftArg = count > 1 ? normalizedItem + " " + count : normalizedItem;
+                return Optional.of(ParsedChatAction.simple("craft", craftArg));
             }
         }
 
@@ -459,7 +488,40 @@ public final class NaturalChatCommandParser {
     }
 
     private static String trimTrailingFiller(String raw) {
-        return raw.replaceAll("\\s+(please|now|for|me|tahucchi|waguri|madoka)$", "").trim();
+        String cleaned = raw == null ? "" : raw.trim();
+        for (int i = 0; i < 3; i++) {
+            String next = cleaned.replaceAll(
+                    "\\s+(please|now|right|for|me|tahucchi|waguri|madoka|too|quickly|fast)$", ""
+            ).trim();
+            if (next.equals(cleaned)) {
+                break;
+            }
+            cleaned = next;
+        }
+        return cleaned;
+    }
+
+    private static int parseCountWord(String raw, int defaultValue) {
+        if (raw == null || raw.isBlank()) {
+            return defaultValue;
+        }
+        String w = raw.trim().toLowerCase(Locale.ROOT);
+        if (w.matches("\\d+")) {
+            return Math.max(1, Math.min(16, Integer.parseInt(w)));
+        }
+        return switch (w) {
+            case "a", "an", "the", "one" -> 1;
+            case "two" -> 2;
+            case "three" -> 3;
+            case "four", "some" -> 4;
+            case "five" -> 5;
+            case "six" -> 6;
+            case "seven" -> 7;
+            case "eight" -> 8;
+            case "nine" -> 9;
+            case "ten" -> 10;
+            default -> defaultValue;
+        };
     }
 
     private static boolean isValidPlaceTarget(String target) {

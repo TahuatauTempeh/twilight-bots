@@ -14,6 +14,8 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -84,8 +86,9 @@ public final class BasicCrafter {
             return placedPositions;
         }
         int targetCount = Math.max(1, Math.min(16, count));
+        BlockState lastPlacedState = null;
         for (int i = 0; i < targetCount; i++) {
-            BlockPos placePos = findPlaceableSpot(level, companion.blockPosition());
+            BlockPos placePos = findPlaceableSpot(level, companion, companion.blockPosition());
             if (placePos == null) {
                 break;
             }
@@ -93,12 +96,26 @@ public final class BasicCrafter {
             if (blockToPlace == null) {
                 break;
             }
-            level.setBlockAndUpdate(placePos, blockToPlace.defaultBlockState());
+            BlockState placedState = BlockInteractionHelper.orientBlockToward(
+                    blockToPlace.defaultBlockState(), companion.getDirection()
+            );
+            if (!BlockInteractionHelper.canPlaceWithoutOverlap(level, companion, placePos, placedState)) {
+                companion.getBackpack().addItem(new ItemStack(blockToPlace.asItem(), 1));
+                break;
+            }
+            Vec3 lookCenter = Vec3.atCenterOf(placePos);
+            companion.getLookControl().setLookAt(lookCenter.x, lookCenter.y, lookCenter.z);
+            level.setBlockAndUpdate(placePos, placedState);
             placedPositions.add(placePos);
+            lastPlacedState = placedState;
         }
         if (!placedPositions.isEmpty()) {
             companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
-            companion.playSound(SoundEvents.WOOD_PLACE, 0.85F, 1.0F);
+            companion.playSound(
+                    lastPlacedState != null ? lastPlacedState.getSoundType().getPlaceSound() : SoundEvents.WOOD_PLACE,
+                    0.85F,
+                    1.0F
+            );
             companion.notifyStatusChanged();
         }
         return placedPositions;
@@ -331,7 +348,7 @@ public final class BasicCrafter {
         return true;
     }
 
-    private static BlockPos findPlaceableSpot(ServerLevel level, BlockPos origin) {
+    private static BlockPos findPlaceableSpot(ServerLevel level, CompanionEntity companion, BlockPos origin) {
         int[][] offsets = {
                 {1, 0}, {-1, 0}, {0, 1}, {0, -1},
                 {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
@@ -346,7 +363,8 @@ public final class BasicCrafter {
                 BlockPos below = pos.below();
                 if (level.getBlockState(pos).canBeReplaced()
                         && level.getFluidState(pos).isEmpty()
-                        && !level.getBlockState(below).getCollisionShape(level, below).isEmpty()) {
+                        && !level.getBlockState(below).getCollisionShape(level, below).isEmpty()
+                        && BlockInteractionHelper.canPlaceWithoutOverlap(level, companion, pos, Blocks.STONE.defaultBlockState())) {
                     return pos.immutable();
                 }
             }

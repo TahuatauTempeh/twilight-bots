@@ -15,8 +15,10 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.item.crafting.SingleRecipeInput;
+import net.minecraft.world.level.block.AbstractFurnaceBlock;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.EnumSet;
@@ -135,7 +137,8 @@ public final class CompanionSmeltGoal extends Goal {
                 }
                 return;
             }
-            if (furnace.getItem(SLOT_FUEL).isEmpty()) {
+            boolean alreadyLit = isFurnaceLit(level, furnacePos);
+            if (!alreadyLit && furnace.getItem(SLOT_FUEL).isEmpty()) {
                 boolean fueled = loadFuel(furnace);
                 if (!fueled) {
                     companion.sayInChat("no fuel for the furnace.");
@@ -150,7 +153,7 @@ public final class CompanionSmeltGoal extends Goal {
             return;
         }
 
-        // Wait cleanly while furnace smelts, refilling fuel if needed
+        // Wait cleanly while furnace smelts, refilling fuel only if furnace stops burning
         waitTicks++;
         if (waitTicks % 20 == 0) {
             collectFurnaceResult(furnace);
@@ -158,7 +161,9 @@ public final class CompanionSmeltGoal extends Goal {
                 finish();
                 return;
             }
-            if (furnace.getItem(SLOT_FUEL).isEmpty() && !furnace.getItem(SLOT_INPUT).isEmpty()) {
+            if (!isFurnaceLit(level, furnacePos)
+                    && furnace.getItem(SLOT_FUEL).isEmpty()
+                    && !furnace.getItem(SLOT_INPUT).isEmpty()) {
                 loadFuel(furnace);
             }
         }
@@ -302,6 +307,11 @@ public final class CompanionSmeltGoal extends Goal {
             collectedCount += actual;
             companion.notifyStatusChanged();
         }
+    }
+
+    private static boolean isFurnaceLit(ServerLevel level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        return state.hasProperty(AbstractFurnaceBlock.LIT) && state.getValue(AbstractFurnaceBlock.LIT);
     }
 
     private static boolean isSmeltable(ServerLevel level, ItemStack stack) {

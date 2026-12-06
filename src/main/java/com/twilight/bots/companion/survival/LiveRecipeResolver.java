@@ -119,7 +119,21 @@ public final class LiveRecipeResolver {
             }
         }
 
-        return exactMatches.isEmpty() ? suffixMatches : exactMatches;
+        if (!exactMatches.isEmpty()) {
+            return exactMatches;
+        }
+        if (!suffixMatches.isEmpty()) {
+            return suffixMatches;
+        }
+        // Retry singularizing simple English plurals (e.g., "torches" -> "torch", "wooden_swords" -> "wooden_sword")
+        if (query.endsWith("es") && query.length() > 4) {
+            List<ResolvedRecipe> singularEs = findRecipes(server, query.substring(0, query.length() - 2));
+            if (!singularEs.isEmpty()) return singularEs;
+        }
+        if (query.endsWith("s") && query.length() > 3) {
+            return findRecipes(server, query.substring(0, query.length() - 1));
+        }
+        return List.of();
     }
 
     public static Optional<ResolvedRecipe> findBestRecipe(MinecraftServer server, CompanionEntity companion, String rawQuery) {
