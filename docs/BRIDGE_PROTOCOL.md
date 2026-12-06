@@ -154,7 +154,8 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 | `unarmor` | `""` | Moves equipped armor/offhand back into backpack |
 | `sleep` | `""` | Walks to nearest bed and sleeps (auto-runs at night while roaming) |
 | `mine` (`gather`) | `"oak_log 8"` or `"tree 6"` | Strict whole-token matching + whole-tree flood-fill (never leaves floating trees or mines phantom blocks) |
-| `craft` | `"wooden_sword"` or `"planks 2"` | 2x2 recipes craft in-hand; 3x3 recipes walk to or place a real `crafting_table` block first! |
+| `craft` | `"wooden_sword"` or `"bucket"` | Queries Minecraft's live `RecipeManager` (ALL 1,000+ vanilla & modded recipes!): 2x2 crafts in-hand, 3x3 uses or places a real `crafting_table` first! |
+| `recipe` | `"piston"` or `"cake"` | Looks up the exact grid size, crafting-table requirement, and ingredients straight from Minecraft's live `RecipeManager` |
 | `place` | `"crafting_table"` or `"cobblestone"` | Places a matching block from the companion's backpack onto solid ground nearby |
 | `hunt` | `""` | Hunts nearby passive animals for food (only runs autonomously if starving with 0 food) |
 | `recover` | `""` | Walks back to the companion's last death coordinates (jump-pillars out of pits if stuck) |

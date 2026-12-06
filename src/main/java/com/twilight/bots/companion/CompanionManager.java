@@ -2,6 +2,7 @@ package com.twilight.bots.companion;
 
 import com.twilight.bots.companion.survival.BasicCrafter;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
+import com.twilight.bots.companion.survival.LiveRecipeResolver;
 import com.twilight.bots.config.BotProfile;
 import com.twilight.bots.config.TwilightConfig;
 import net.minecraft.core.BlockPos;
@@ -444,12 +445,38 @@ public final class CompanionManager {
                 }
                 int count = arg.trim().contains(" ") ? craftReq.count() : 1;
                 String itemName = BasicCrafter.normalizeCraftTarget(craftReq.blockQuery());
-                companion.startCraftTask(itemName, count);
+                Optional<LiveRecipeResolver.ResolvedRecipe> recipeOpt =
+                        LiveRecipeResolver.findBestRecipe(server, companion, itemName);
+                if (recipeOpt.isEmpty()) {
+                    return ActionResult.failure("unknown_recipe");
+                }
+                LiveRecipeResolver.ResolvedRecipe recipe = recipeOpt.get();
+                companion.startCraftTask(recipe.outputId(), count);
                 return ActionResult.success(
-                        BasicCrafter.requiresCraftingTable(itemName) ? "crafting_at_table" : "crafting",
-                        Map.of("bot_id", botId, "item", itemName, "count", count)
+                        recipe.requiresCraftingTable() ? "crafting_at_table" : "crafting",
+                        Map.of(
+                                "bot_id", botId,
+                                "item", recipe.outputId(),
+                                "count", count,
+                                "recipe", recipe.toInfoMap()
+                        )
                 );
             });
+            case "recipe" -> {
+                if (arg.isBlank()) {
+                    yield ActionResult.failure("missing_item_name");
+                }
+                CompanionEntity active = getCompanion(server, botId).orElse(null);
+                Optional<LiveRecipeResolver.ResolvedRecipe> recipeOpt =
+                        LiveRecipeResolver.findBestRecipe(server, active, arg);
+                if (recipeOpt.isEmpty()) {
+                    yield ActionResult.failure("unknown_recipe");
+                }
+                yield ActionResult.success("recipe_found", Map.of(
+                        "bot_id", botId,
+                        "recipe", recipeOpt.get().toInfoMap()
+                ));
+            }
             case "place" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 if (!(companion.level() instanceof ServerLevel level)) {
                     return ActionResult.failure("no_server_level");
