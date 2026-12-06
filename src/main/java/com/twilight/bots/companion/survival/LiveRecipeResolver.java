@@ -16,10 +16,12 @@ import net.minecraft.world.item.crafting.ShapedRecipe;
 import net.minecraft.world.item.crafting.ShapelessRecipe;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Queries Minecraft's real live {@link net.minecraft.world.item.crafting.RecipeManager} so companions
@@ -158,6 +160,19 @@ public final class LiveRecipeResolver {
     }
 
     /**
+     * Lightweight check used by WorldScanner to list top useful items craftable from current backpack.
+     */
+    public static boolean canCraftNow(MinecraftServer server, CompanionEntity companion, String rawQuery) {
+        if (server == null || companion == null) return false;
+        for (ResolvedRecipe candidate : findRecipes(server, rawQuery)) {
+            if (hasIngredients(companion, candidate.ingredients())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Crafts up to {@code requestedCount} iterations of ANY vanilla or modded crafting recipe
      * directly from Minecraft's live RecipeManager, checking 2x2 vs 3x3 Crafting Table rules
      * and atomically consuming real matching ingredients from the companion's backpack!
@@ -203,11 +218,14 @@ public final class LiveRecipeResolver {
 
         if (totalProduced <= 0) {
             boolean blockedByTable = candidates.stream().allMatch(ResolvedRecipe::requiresCraftingTable) && !nearCraftingTable;
+            String missingDetail = blockedByTable
+                    ? "crafting_table_required"
+                    : describeMissingIngredients(companion, lastMatched);
             return new DynamicCraftOutcome(
                     false,
                     lastMatched.outputId(),
                     0,
-                    blockedByTable ? "crafting_table_required" : "missing_ingredients",
+                    missingDetail,
                     lastMatched.toInfoMap()
             );
         }
@@ -227,12 +245,14 @@ public final class LiveRecipeResolver {
                 return candidate;
             }
         }
-        // Auto-prepare basic 2x2 prerequisites (logs -> planks, planks -> sticks) if needed
+        // Bounded recursive prerequisite planner (porting Mindcraft's loopingItems cycle guard!)
         for (ResolvedRecipe candidate : candidates) {
             if (candidate.requiresCraftingTable() && !nearCraftingTable) {
                 continue;
             }
-            if (tryPrepareBasicPrerequisites(server, companion, candidate)) {
+            Set<String> visiting = new HashSet<>();
+            visiting.add(candidate.outputId());
+            if (tryPrepareRecursivePrerequisites(server, companion, candidate, nearCraftingTable, visiting, 0)) {
                 if (hasIngredients(companion, candidate.ingredients())) {
                     return candidate;
                 }
@@ -241,33 +261,115 @@ public final class LiveRecipeResolver {
         return null;
     }
 
-    private static boolean tryPrepareBasicPrerequisites(
-            MinecraftServer server, CompanionEntity companion, ResolvedRecipe target
+    private static boolean tryPrepareRecursivePrerequisites(
+            MinecraftServer server,
+            CompanionEntity companion,
+            ResolvedRecipe target,
+            boolean nearCraftingTable,
+            Set<String> visiting,
+            int depth
     ) {
-        boolean craftedAnything = false;
+        if (depth >= 3) {
+            return false;
+        }
+        boolean craftedAny = false;
         Map<String, Integer> needed = target.summarizeIngredients();
-        if (needed.keySet().stream().anyMatch(k -> k.contains("stick"))) {
-            if (craftSingleHandPrerequisite(server, companion, "planks")) craftedAnything = true;
-            if (craftSingleHandPrerequisite(server, companion, "stick")) craftedAnything = true;
-        }
-        if (needed.keySet().stream().anyMatch(k -> k.contains("plank"))) {
-            if (craftSingleHandPrerequisite(server, companion, "planks")) craftedAnything = true;
-        }
-        return craftedAnything;
-    }
-
-    private static boolean craftSingleHandPrerequisite(
-            MinecraftServer server, CompanionEntity companion, String prereqQuery
-    ) {
-        for (ResolvedRecipe candidate : findRecipes(server, prereqQuery)) {
-            if (!candidate.requiresCraftingTable() && hasIngredients(companion, candidate.ingredients())) {
-                if (consumeIngredientsAtomically(companion, candidate.ingredients())) {
-                    companion.getBackpack().addItem(candidate.outputTemplate().copy());
-                    return true;
+        for (Map.Entry<String, Integer> entry : needed.entrySet()) {
+            String ingredientLabel = entry.getKey();
+            int required = entry.getValue();
+            if (visiting.contains(ingredientLabel)) {
+                continue;
+            }
+            int safety = 0;
+            while (countMatchingLabel(companion, ingredientLabel) < required && safety < 4) {
+                safety++;
+                String subQuery = mapIngredientLabelToQuery(ingredientLabel);
+                if (subQuery == null || visiting.contains(subQuery)) {
+                    break;
                 }
+                if (!craftOnePrerequisite(server, companion, subQuery, nearCraftingTable, visiting, depth + 1)) {
+                    break;
+                }
+                craftedAny = true;
             }
         }
-        return false;
+        return craftedAny;
+    }
+
+    private static boolean craftOnePrerequisite(
+            MinecraftServer server,
+            CompanionEntity companion,
+            String subQuery,
+            boolean nearCraftingTable,
+            Set<String> visiting,
+            int depth
+    ) {
+        List<ResolvedRecipe> subRecipes = findRecipes(server, subQuery);
+        if (subRecipes.isEmpty()) {
+            return false;
+        }
+        visiting.add(subQuery);
+        try {
+            for (ResolvedRecipe sub : subRecipes) {
+                if (sub.requiresCraftingTable() && !nearCraftingTable) continue;
+                if (hasIngredients(companion, sub.ingredients())) {
+                    if (consumeIngredientsAtomically(companion, sub.ingredients())) {
+                        companion.getBackpack().addItem(sub.outputTemplate().copy());
+                        return true;
+                    }
+                }
+            }
+            for (ResolvedRecipe sub : subRecipes) {
+                if (sub.requiresCraftingTable() && !nearCraftingTable) continue;
+                if (tryPrepareRecursivePrerequisites(server, companion, sub, nearCraftingTable, visiting, depth)) {
+                    if (hasIngredients(companion, sub.ingredients())
+                            && consumeIngredientsAtomically(companion, sub.ingredients())) {
+                        companion.getBackpack().addItem(sub.outputTemplate().copy());
+                        return true;
+                    }
+                }
+            }
+            return false;
+        } finally {
+            visiting.remove(subQuery);
+        }
+    }
+
+    private static String mapIngredientLabelToQuery(String label) {
+        if (label == null || label.isBlank()) return null;
+        String lower = label.toLowerCase();
+        if (lower.contains("plank")) return "planks";
+        if (lower.contains("stick")) return "stick";
+        if (lower.contains("log") || lower.contains("cobblestone") || lower.contains("ore")) return null;
+        return lower;
+    }
+
+    private static int countMatchingLabel(CompanionEntity companion, String label) {
+        int total = 0;
+        for (Map.Entry<String, Integer> entry : companion.getBackpack().summarize().entrySet()) {
+            String key = entry.getKey().toLowerCase();
+            if (key.equals(label) || (label.contains("plank") && key.endsWith("_planks"))
+                    || (label.contains("log") && key.endsWith("_log"))) {
+                total += entry.getValue();
+            }
+        }
+        return total;
+    }
+
+    public static String describeMissingIngredients(CompanionEntity companion, ResolvedRecipe recipe) {
+        if (companion == null || recipe == null) {
+            return "missing_ingredients";
+        }
+        Map<String, Integer> needed = recipe.summarizeIngredients();
+        List<String> shortList = new ArrayList<>();
+        for (Map.Entry<String, Integer> entry : needed.entrySet()) {
+            int have = countMatchingLabel(companion, entry.getKey());
+            int diff = entry.getValue() - have;
+            if (diff > 0) {
+                shortList.add(diff + " " + entry.getKey().replace('_', ' '));
+            }
+        }
+        return shortList.isEmpty() ? "missing_ingredients" : "need " + String.join(", ", shortList);
     }
 
     public static boolean hasIngredients(CompanionEntity companion, List<Ingredient> ingredients) {

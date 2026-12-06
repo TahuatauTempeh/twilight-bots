@@ -1,19 +1,25 @@
 package com.twilight.bots.companion.survival;
 
 import com.twilight.bots.companion.CompanionEntity;
+import com.twilight.bots.companion.CompanionInventory;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -31,14 +37,22 @@ public final class SurvivalReflexController {
     private static final int HUNGER_DRAIN_INTERVAL_TICKS = 900; // ~45s active movement
     private static final int REGEN_INTERVAL_TICKS = 80;         // 4s when full hunger
     private static final int HAZARD_CHECK_INTERVAL_TICKS = 10;  // 0.5s
+    private static final int PASSIVE_TORCH_INTERVAL_TICKS = 40; // 2s underground check
     private static final int EAT_COOLDOWN_TICKS = 40;           // 2s
     private static final long LOW_HEALTH_ALERT_COOLDOWN_MS = 30_000L;
+
+    private static final Set<String> BANNED_FOODS = Set.of(
+            "rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish", "chicken", "suspicious_stew"
+    );
 
     private final CompanionEntity companion;
     private int activeMovementTicks = 0;
     private int regenTicks = 0;
     private int hazardTicks = 0;
+    private int passiveTorchTicks = 0;
     private int eatCooldownTicks = 0;
+    private BlockPos tempWaterPos;
+    private int tempWaterScoopTicks = 0;
     private long lastLowHealthAlertMs = 0L;
 
     public SurvivalReflexController(CompanionEntity companion) {
@@ -52,11 +66,23 @@ public final class SurvivalReflexController {
 
         tickHungerAndRegen();
         tickAutoEat();
+        tickTempWaterScoop(level);
 
         hazardTicks++;
         if (hazardTicks >= HAZARD_CHECK_INTERVAL_TICKS) {
             hazardTicks = 0;
             avoidImmediateHazard(level);
+            dodgeFallingBlocks(level);
+        }
+
+        passiveTorchTicks++;
+        if (passiveTorchTicks >= PASSIVE_TORCH_INTERVAL_TICKS) {
+            passiveTorchTicks = 0;
+            if (companion.getBehaviors().isAutoTorch() && !level.canSeeSky(companion.blockPosition())) {
+                if (BasicCrafter.tryPlaceTorchIfDark(level, companion)) {
+                    companion.recordReflex("placed torch");
+                }
+            }
         }
 
         if (companion.getHealth() <= LOW_HEALTH_THRESHOLD && lowHealthCallback != null) {
@@ -116,6 +142,10 @@ public final class SurvivalReflexController {
             if (stack.isEmpty()) {
                 continue;
             }
+            String itemId = CompanionInventory.getItemId(stack).toLowerCase();
+            if (isBannedFoodId(itemId)) {
+                continue;
+            }
             FoodProperties food = stack.get(DataComponents.FOOD);
             if (food != null && food.nutrition() > bestNutrition) {
                 bestNutrition = food.nutrition();
@@ -127,20 +157,65 @@ public final class SurvivalReflexController {
             return false;
         }
 
+        String eatenId = CompanionInventory.getItemId(container.getItem(bestIndex));
         container.removeItem(bestIndex, 1);
         companion.setHunger(companion.getHunger() + bestNutrition);
         companion.heal(Math.min(4.0F, bestNutrition * 0.5F));
         companion.playSound(SoundEvents.GENERIC_EAT.value(), 0.8F, 1.0F);
+        companion.recordReflex("ate " + eatenId);
         eatCooldownTicks = EAT_COOLDOWN_TICKS;
         return true;
     }
 
+    public static boolean isBannedFoodId(String itemId) {
+        return itemId != null && BANNED_FOODS.contains(itemId.trim().toLowerCase());
+    }
+
+    private void tickTempWaterScoop(ServerLevel level) {
+        if (tempWaterPos == null) return;
+        tempWaterScoopTicks--;
+        if (tempWaterScoopTicks <= 0) {
+            if (level.getBlockState(tempWaterPos).is(Blocks.WATER)) {
+                level.setBlockAndUpdate(tempWaterPos, Blocks.AIR.defaultBlockState());
+                replaceBucketInBackpack(Items.BUCKET, Items.WATER_BUCKET);
+            }
+            tempWaterPos = null;
+        }
+    }
+
+    private void dodgeFallingBlocks(ServerLevel level) {
+        BlockPos feet = companion.blockPosition();
+        AABB overhead = new AABB(
+                feet.getX() - 0.8, feet.getY() + 1.0, feet.getZ() - 0.8,
+                feet.getX() + 1.8, feet.getY() + 6.0, feet.getZ() + 1.8
+        );
+        List<FallingBlockEntity> falling = level.getEntitiesOfClass(FallingBlockEntity.class, overhead);
+        if (!falling.isEmpty()) {
+            Vec3 safe = findSafeStepAway(level, feet);
+            if (safe != null) {
+                companion.getNavigation().moveTo(safe.x, safe.y, safe.z, 1.35);
+                companion.recordReflex("dodged falling block");
+            }
+        }
+    }
+
     private void avoidImmediateHazard(ServerLevel level) {
         BlockPos feet = companion.blockPosition();
+        if (companion.isOnFire() && tryWaterBucketExtinguish(level, feet)) {
+            companion.recordReflex("extinguished fire");
+            return;
+        }
         if (isHazardBlock(level, feet) || companion.isOnFire()) {
+            BlockPos water = companion.isOnFire() ? findNearestWater(level, feet, 12) : null;
+            if (water != null) {
+                companion.getNavigation().moveTo(water.getX() + 0.5, water.getY(), water.getZ() + 0.5, 1.35);
+                companion.recordReflex("ran to water");
+                return;
+            }
             Vec3 away = findSafeStepAway(level, feet);
             if (away != null) {
                 companion.getNavigation().moveTo(away.x, away.y, away.z, 1.3);
+                companion.recordReflex("escaped lava/fire");
             }
             return;
         }
@@ -172,6 +247,53 @@ public final class SurvivalReflexController {
             }
         }
         return null;
+    }
+
+    private boolean tryWaterBucketExtinguish(ServerLevel level, BlockPos feet) {
+        if (tempWaterPos != null || !level.getBlockState(feet).canBeReplaced()) {
+            return false;
+        }
+        if (!replaceBucketInBackpack(Items.WATER_BUCKET, Items.BUCKET)) {
+            return false;
+        }
+        level.setBlockAndUpdate(feet, Blocks.WATER.defaultBlockState());
+        companion.clearFire();
+        tempWaterPos = feet.immutable();
+        tempWaterScoopTicks = 6;
+        return true;
+    }
+
+    private boolean replaceBucketInBackpack(net.minecraft.world.item.Item from, net.minecraft.world.item.Item to) {
+        SimpleContainer container = companion.getBackpack().getContainer();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack stack = container.getItem(i);
+            if (!stack.isEmpty() && stack.is(from)) {
+                container.removeItem(i, 1);
+                companion.getBackpack().addItem(new ItemStack(to, 1));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static BlockPos findNearestWater(ServerLevel level, BlockPos origin, int radius) {
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int dx = -radius; dx <= radius; dx += 2) {
+            for (int dy = -3; dy <= 2; dy++) {
+                for (int dz = -radius; dz <= radius; dz += 2) {
+                    BlockPos pos = origin.offset(dx, dy, dz);
+                    if (level.getBlockState(pos).is(Blocks.WATER)) {
+                        double d = pos.distSqr(origin);
+                        if (d < bestDistSq) {
+                            bestDistSq = d;
+                            best = pos.immutable();
+                        }
+                    }
+                }
+            }
+        }
+        return best;
     }
 
     public static boolean isHazardBlock(ServerLevel level, BlockPos pos) {

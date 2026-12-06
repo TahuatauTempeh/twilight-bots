@@ -39,7 +39,8 @@ public final class CompanionChestGoal extends Goal {
 
     public enum Operation {
         STORE,
-        TAKE
+        TAKE,
+        VIEW
     }
 
     public record ChestTask(Operation operation, String itemQuery, int count) {
@@ -131,18 +132,33 @@ public final class CompanionChestGoal extends Goal {
             }
             BlockState chestState = level.getBlockState(chestPos);
             level.blockEvent(chestPos, chestState.getBlock(), 1, 1); // animate chest lid opening!
+            companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
+            companion.playSound(SoundEvents.CHEST_OPEN, 0.6F, 1.0F);
+
+            if (task.operation() == Operation.VIEW) {
+                String summary = summarizeContainer(container);
+                companion.recordActionResult("chest: " + summary);
+                companion.sayInChat("chest has: " + summary + ".");
+                closeLidTicks = 10;
+                return;
+            }
+
             int moved = task.operation() == Operation.STORE
                     ? transferBackpackToChest(companion.getBackpack().getContainer(), container, task.itemQuery(), task.count())
                     : transferChestToBackpack(container, companion.getBackpack(), task.itemQuery(), task.count());
 
-            companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
-            companion.playSound(SoundEvents.CHEST_OPEN, 0.6F, 1.0F);
             if (moved <= 0) {
-                companion.sayInChat(task.operation() == Operation.STORE
+                String msg = task.operation() == Operation.STORE
                         ? "nothing matching to put in the chest."
-                        : "couldn't find that in the chest.");
-            } else if (task.operation() == Operation.TAKE) {
-                EquipmentSelector.equipBestGear(companion);
+                        : "couldn't find that in the chest.";
+                companion.recordActionResult(msg);
+                companion.sayInChat(msg);
+            } else {
+                companion.recordActionResult((task.operation() == Operation.STORE ? "stored " : "took ")
+                        + moved + " " + task.itemQuery());
+                if (task.operation() == Operation.TAKE) {
+                    EquipmentSelector.equipBestGear(companion);
+                }
             }
             closeLidTicks = 10; // close lid smoothly after 0.5s
             return;
@@ -285,5 +301,30 @@ public final class CompanionChestGoal extends Goal {
             }
         }
         return original - working.getCount();
+    }
+
+    private static String summarizeContainer(Container container) {
+        java.util.Map<String, Integer> counts = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack stack = container.getItem(i);
+            if (stack.isEmpty()) continue;
+            String id = CompanionInventory.getItemId(stack);
+            counts.merge(id, stack.getCount(), Integer::sum);
+        }
+        if (counts.isEmpty()) {
+            return "empty";
+        }
+        StringBuilder sb = new StringBuilder();
+        int shown = 0;
+        for (java.util.Map.Entry<String, Integer> e : counts.entrySet()) {
+            if (shown >= 6) {
+                sb.append(", ...");
+                break;
+            }
+            if (shown > 0) sb.append(", ");
+            sb.append(e.getValue()).append(" ").append(e.getKey().replace('_', ' '));
+            shown++;
+        }
+        return sb.toString();
     }
 }

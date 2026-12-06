@@ -26,6 +26,10 @@ import java.util.Map;
 public final class WorldScanner {
     private static final int SCAN_RADIUS_XZ = 10;
     private static final int SCAN_RADIUS_Y = 4;
+    private static final List<String> QUICK_CRAFT_CHECKS = List.of(
+            "crafting_table", "torch", "stick", "wooden_pickaxe", "stone_pickaxe",
+            "wooden_sword", "stone_sword", "furnace", "chest", "bread"
+    );
 
     private WorldScanner() {
     }
@@ -39,6 +43,17 @@ public final class WorldScanner {
         BlockPos origin = companion.blockPosition();
         result.put("time", level.isDarkOutside() ? "night" : "day");
         result.put("can_see_sky", level.canSeeSky(origin));
+        result.put("light_level", level.getMaxLocalRawBrightness(origin));
+        level.getBiome(origin).unwrapKey().ifPresent(key ->
+                result.put("biome", key.identifier().getPath())
+        );
+        if (level.isThundering()) {
+            result.put("weather", "thunderstorm");
+        } else if (level.isRaining()) {
+            result.put("weather", "rain");
+        }
+        String standingOn = BuiltInRegistries.BLOCK.getKey(level.getBlockState(origin.below()).getBlock()).getPath();
+        result.put("standing_on", standingOn);
 
         Map<String, Double> nearestNotableBlocks = new LinkedHashMap<>();
         for (int dx = -SCAN_RADIUS_XZ; dx <= SCAN_RADIUS_XZ; dx++) {
@@ -98,6 +113,17 @@ public final class WorldScanner {
                 .map(a -> entityTypePath(a) + " (" + Math.round(companion.distanceTo(a)) + "b)")
                 .toList();
         result.put("nearby_animals", animals);
+
+        List<String> craftableNow = new ArrayList<>();
+        for (String item : QUICK_CRAFT_CHECKS) {
+            if (craftableNow.size() >= 5) break;
+            if (LiveRecipeResolver.canCraftNow(level.getServer(), companion, item)) {
+                craftableNow.add(item);
+            }
+        }
+        if (!craftableNow.isEmpty()) {
+            result.put("craftable_now", craftableNow);
+        }
 
         return result;
     }

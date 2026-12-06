@@ -1,5 +1,6 @@
 package com.twilight.bots.game;
 
+import com.twilight.bots.companion.CompanionBehaviorConfig;
 import com.twilight.bots.companion.CompanionInventory;
 import com.twilight.bots.companion.survival.BasicCrafter;
 import com.twilight.bots.companion.survival.BlockInteractionHelper;
@@ -7,6 +8,7 @@ import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.CompanionSmeltGoal;
 import com.twilight.bots.companion.survival.GatherHint;
 import com.twilight.bots.companion.survival.MovementAssist;
+import com.twilight.bots.companion.survival.SurvivalReflexController;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -229,5 +231,60 @@ class NaturalChatCommandParserTest {
         assertTrue(shootSkeleton.isPresent());
         assertEquals("attack", shootSkeleton.get().action());
         assertEquals("skeleton", shootSkeleton.get().arg());
+    }
+
+    @Test
+    void parsesV070MindcraftInspiredCommandsAndReflexes() {
+        var rememberBase = NaturalChatCommandParser.parse("tahucchi remember this spot as base", "TahuAtauTempeh");
+        assertTrue(rememberBase.isPresent());
+        assertEquals("remember", rememberBase.get().action());
+        assertEquals("base", rememberBase.get().arg());
+
+        var gotoMine = NaturalChatCommandParser.parse("tahucchi go back to the mine", "TahuAtauTempeh");
+        assertTrue(gotoMine.isPresent());
+        assertEquals("goto", gotoMine.get().action());
+        assertEquals("mine", gotoMine.get().arg());
+
+        // Ensure "go to sleep" still routes to sleep, NOT goto!
+        var sleep = NaturalChatCommandParser.parse("tahucchi go to sleep", "TahuAtauTempeh");
+        assertTrue(sleep.isPresent());
+        assertEquals("sleep", sleep.get().action());
+
+        var noFight = NaturalChatCommandParser.parse("tahucchi don't fight mobs", "TahuAtauTempeh");
+        assertTrue(noFight.isPresent());
+        assertEquals("behavior", noFight.get().action());
+        assertEquals("self_defense off", noFight.get().arg());
+
+        var fleeMobs = NaturalChatCommandParser.parse("tahucchi run from mobs", "TahuAtauTempeh");
+        assertTrue(fleeMobs.isPresent());
+        assertEquals("behavior", fleeMobs.get().action());
+        assertEquals("cowardice on", fleeMobs.get().arg());
+
+        var viewChest = NaturalChatCommandParser.parse("tahucchi what's in the chest?", "TahuAtauTempeh");
+        assertTrue(viewChest.isPresent());
+        assertEquals("view_chest", viewChest.get().action());
+
+        var digDown = NaturalChatCommandParser.parse("tahucchi dig down 6", "TahuAtauTempeh");
+        assertTrue(digDown.isPresent());
+        assertEquals("dig", digDown.get().action());
+        assertEquals("down 6", digDown.get().arg());
+
+        var surface = NaturalChatCommandParser.parse("tahucchi go to the surface", "TahuAtauTempeh");
+        assertTrue(surface.isPresent());
+        assertEquals("surface", surface.get().action());
+
+        // Banned foods, behavior flags, and deepslate ore matching
+        assertTrue(SurvivalReflexController.isBannedFoodId("rotten_flesh"));
+        assertTrue(SurvivalReflexController.isBannedFoodId("pufferfish"));
+        assertFalse(SurvivalReflexController.isBannedFoodId("cooked_beef"));
+
+        CompanionBehaviorConfig cfg = new CompanionBehaviorConfig();
+        assertTrue(cfg.nonDefaultSummary().isEmpty());
+        assertEquals("cowardice", cfg.setFlag("cowardice", true));
+        assertTrue(cfg.isCowardice());
+        assertFalse(cfg.isSelfDefense());
+
+        assertTrue(CompanionGatherGoal.matchesToken("deepslate_iron_ore", "minecraft:deepslate_iron_ore", "iron_ore"));
+        assertTrue(CompanionGatherGoal.matchesToken("deepslate", "minecraft:deepslate", "cobblestone"));
     }
 }

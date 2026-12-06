@@ -68,7 +68,13 @@ public final class NaturalChatCommandParser {
             "\\b(?:smelt|cook)\\s+(?:some\\s+|all\\s+|your\\s+|the\\s+|a\\s+)?([a-z0-9_]+)?(?:\\s+(\\d{1,2}))?"
     );
     private static final Pattern DIG_PATTERN = Pattern.compile(
-            "\\b(?:dig\\s+(?:a\\s+)?(?:tunnel|forward|ahead|out)|clear\\s+(?:a\\s+|an\\s+|this\\s+|the\\s+)?(?:(\\d{1,2})\\s*(?:x|by)\\s*(\\d{1,2})\\s+)?area|clear\\s+(?:a\\s+)?(\\d{1,2})\\s*(?:x|by)\\s*(\\d{1,2}))\\b"
+            "\\b(?:dig\\s+down(?:\\s+(\\d{1,2}))?|dig\\s+(?:a\\s+)?(?:tunnel|forward|ahead|out)|clear\\s+(?:a\\s+|an\\s+|this\\s+|the\\s+)?(?:(\\d{1,2})\\s*(?:x|by)\\s*(\\d{1,2})\\s+)?area|clear\\s+(?:a\\s+)?(\\d{1,2})\\s*(?:x|by)\\s*(\\d{1,2}))\\b"
+    );
+    private static final Pattern REMEMBER_PLACE_PATTERN = Pattern.compile(
+            "\\b(?:remember|mark|save)\\s+(?:this\\s+(?:spot|place|area|location)?\\s*(?:as|is)\\s+|here\\s+as\\s+)?(?:our\\s+|my\\s+|the\\s+)?([a-z0-9_]+)\\b"
+    );
+    private static final Pattern GOTO_PLACE_PATTERN = Pattern.compile(
+            "\\b(?:go\\s+(?:back\\s+)?to|head\\s+(?:back\\s+)?to|return\\s+to)\\s+(?:our\\s+|my\\s+|the\\s+)?([a-z0-9_]+)\\b"
     );
     private static final Pattern FARM_PATTERN = Pattern.compile(
             "\\b(?:harvest|farm)\\s*(?:the\\s+|some\\s+|all\\s+)?([a-z0-9_]+)?"
@@ -179,16 +185,20 @@ public final class NaturalChatCommandParser {
                     }
                 }
             } else if ("dig".equals(parsed.action())) {
-                boolean isClear = parsed.arg().startsWith("clear");
-                CompanionDigGoal.DigStyle style = isClear
-                        ? CompanionDigGoal.DigStyle.CLEAR
-                        : CompanionDigGoal.DigStyle.TUNNEL;
-                int length = isClear ? 3 : 6;
+                CompanionDigGoal.DigStyle style;
+                if (parsed.arg().startsWith("clear")) {
+                    style = CompanionDigGoal.DigStyle.CLEAR;
+                } else if (parsed.arg().startsWith("down")) {
+                    style = CompanionDigGoal.DigStyle.DOWN;
+                } else {
+                    style = CompanionDigGoal.DigStyle.TUNNEL;
+                }
+                int length = style == CompanionDigGoal.DigStyle.CLEAR ? 3 : 6;
                 int width = 3;
                 Matcher num = NUMBER_PATTERN.matcher(parsed.arg());
                 if (num.find()) {
                     length = Math.max(2, Math.min(12, Integer.parseInt(num.group(1))));
-                    if (isClear) {
+                    if (style == CompanionDigGoal.DigStyle.CLEAR) {
                         width = num.find() ? Math.max(2, Math.min(9, Integer.parseInt(num.group(1)))) : length;
                     }
                 }
@@ -243,6 +253,48 @@ public final class NaturalChatCommandParser {
             return Optional.of(ParsedChatAction.simple("pillar", "1"));
         }
 
+        // 0a. Behavior toggles ("don't fight mobs", "run from mobs", "stop placing torches")
+        if (lower.matches(".*\\b(don['’]?t\\s+fight|stop\\s+fighting|no\\s+fighting|pacifist)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("behavior", "self_defense off"));
+        }
+        if (lower.matches(".*\\b(run\\s+from\\s+mobs|flee\\s+from\\s+mobs|be\\s+careful\\s+of\\s+mobs)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("behavior", "cowardice on"));
+        }
+        if (lower.matches(".*\\b(defend\\s+yourself|fight\\s+back|self\\s+defense\\s+on)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("behavior", "self_defense on"));
+        }
+        if (lower.matches(".*\\b(stop\\s+placing\\s+torches|don['’]?t\\s+place\\s+torches|no\\s+torches)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("behavior", "auto_torch off"));
+        }
+        if (lower.matches(".*\\b(place\\s+torches\\s+again|auto\\s+torch\\s+on)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("behavior", "auto_torch on"));
+        }
+
+        // 0a2. Spatial memory ("remember this is our base", "mark the mine", "go back to base")
+        Matcher rememberMatcher = REMEMBER_PLACE_PATTERN.matcher(lower);
+        if (rememberMatcher.find()) {
+            String place = rememberMatcher.group(1).trim();
+            if (!isIgnoredDropWord(place) && !"here".equals(place) && !"spot".equals(place)) {
+                return Optional.of(ParsedChatAction.simple("remember", place));
+            }
+        }
+        if (lower.matches(".*\\b(go\\s+to\\s+the\\s+surface|dig\\s+to\\s+the\\s+surface|escape\\s+the\\s+cave|get\\s+to\\s+the\\s+surface)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("surface", ""));
+        }
+        Matcher gotoMatcher = GOTO_PLACE_PATTERN.matcher(lower);
+        if (gotoMatcher.find()) {
+            String place = gotoMatcher.group(1).trim();
+            if (!isIgnoredDropWord(place) && !"sleep".equals(place) && !"bed".equals(place)
+                    && !"me".equals(place) && !"work".equals(place)) {
+                return Optional.of(ParsedChatAction.simple("goto", place));
+            }
+        }
+
+        // 0a3. Inspect chest ("what's in the chest", "check the chest", "view chest")
+        if (lower.matches(".*\\b(what['’]?s\\s+in\\s+the\\s+chest|check\\s+the\\s+chest|view\\s+chest|look\\s+in\\s+the\\s+chest)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("view_chest", ""));
+        }
+
         // 0b. Chest interactions ("take food from the chest", "put your logs in the chest", "store everything")
         Matcher takeChest = TAKE_CHEST_PATTERN.matcher(lower);
         if (takeChest.find()) {
@@ -282,13 +334,18 @@ public final class NaturalChatCommandParser {
             return Optional.of(ParsedChatAction.simple("smelt", target + " " + count));
         }
 
-        // 0d. Digging a tunnel or clearing an area ("dig a tunnel", "clear this area", "clear a 5 x 5 area")
+        // 0d. Digging a tunnel, digging down, or clearing an area ("dig down 5", "dig a tunnel", "clear a 5 x 5 area")
         Matcher digMatcher = DIG_PATTERN.matcher(lower);
         if (digMatcher.find()) {
+            if (lower.contains("dig down")) {
+                String depthStr = digMatcher.group(1);
+                int depth = depthStr != null ? Math.max(2, Math.min(12, Integer.parseInt(depthStr))) : 5;
+                return Optional.of(ParsedChatAction.simple("dig", "down " + depth));
+            }
             boolean clear = lower.contains("clear");
             if (clear) {
-                String d1 = digMatcher.group(1) != null ? digMatcher.group(1) : digMatcher.group(3);
-                String d2 = digMatcher.group(2) != null ? digMatcher.group(2) : digMatcher.group(4);
+                String d1 = digMatcher.group(2) != null ? digMatcher.group(2) : digMatcher.group(4);
+                String d2 = digMatcher.group(3) != null ? digMatcher.group(3) : digMatcher.group(5);
                 if (d1 != null && d2 != null) {
                     int len = Math.max(2, Math.min(9, Integer.parseInt(d1)));
                     int wid = Math.max(2, Math.min(9, Integer.parseInt(d2)));

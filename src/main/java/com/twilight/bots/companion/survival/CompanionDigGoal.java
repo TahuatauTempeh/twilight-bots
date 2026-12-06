@@ -39,7 +39,9 @@ public final class CompanionDigGoal extends Goal {
 
     public enum DigStyle {
         TUNNEL,
-        CLEAR
+        CLEAR,
+        DOWN,
+        SURFACE
     }
 
     public record DigTask(DigStyle style, Direction direction, int length, int width) {
@@ -146,7 +148,14 @@ public final class CompanionDigGoal extends Goal {
                         level.getBlockEntity(currentTarget), companion, companion.getMainHandItem()
                 );
                 level.destroyBlock(currentTarget, false, companion, 512);
-                BasicCrafter.tryPlaceTorchIfDark(level, companion);
+                if (companion.getBehaviors().isAutoTorch()) {
+                    BasicCrafter.tryPlaceTorchIfDark(level, companion);
+                }
+                if (task.style() == DigStyle.SURFACE && level.canSeeSky(companion.blockPosition())) {
+                    companion.recordActionResult("reached surface");
+                    finish();
+                    return;
+                }
                 currentTarget = null;
             }
             return;
@@ -182,6 +191,22 @@ public final class CompanionDigGoal extends Goal {
                 queue.addLast(base.above()); // head-height first, then feet-height
                 queue.addLast(base);
             }
+        } else if (task.style() == DigStyle.DOWN) {
+            // Safe staircase dig down (checks 3 blocks below for fluids/drops before each block!)
+            for (int step = 1; step <= len; step++) {
+                BlockPos base = start.relative(forward, step).below(step);
+                queue.addLast(base.above(2));
+                queue.addLast(base.above());
+                queue.addLast(base);
+            }
+        } else if (task.style() == DigStyle.SURFACE) {
+            // Safe upward staircase toward sky!
+            for (int step = 1; step <= Math.max(8, len); step++) {
+                BlockPos base = start.relative(forward, step).above(step);
+                queue.addLast(base.above());
+                queue.addLast(base);
+                queue.addLast(start.relative(forward, step).above(step - 1));
+            }
         } else {
             int clearLen = Math.max(2, Math.min(9, task.length()));
             int clearWidth = Math.max(2, Math.min(9, task.width()));
@@ -216,9 +241,16 @@ public final class CompanionDigGoal extends Goal {
         if (state.getDestroySpeed(level, pos) < 0) {
             return false;
         }
-        // Avoid digging straight into lava/water pockets
+        // Avoid digging straight into lava/water pockets or deep underground voids (Mindcraft digDown safety)
         for (Direction dir : Direction.values()) {
             if (!level.getFluidState(pos.relative(dir)).isEmpty()) {
+                return false;
+            }
+        }
+        // Extra 3-block downward safety check for lava/open drop
+        for (int depth = 1; depth <= 3; depth++) {
+            BlockPos below = pos.below(depth);
+            if (!level.getFluidState(below).isEmpty()) {
                 return false;
             }
         }

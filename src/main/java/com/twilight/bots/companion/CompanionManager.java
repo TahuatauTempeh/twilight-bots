@@ -20,6 +20,7 @@ import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -203,6 +204,29 @@ public final class CompanionManager {
                 continue;
             }
             spawn(server, botId, null).ifPresent(respawned -> respawned.sayInChat("respawned."));
+        }
+    }
+
+    /**
+     * Advances 0-token multi-step queued plans (`chain`) whenever a companion finishes its current step.
+     */
+    public void tickQueuedSteps(MinecraftServer server) {
+        if (server == null) {
+            return;
+        }
+        for (Map.Entry<String, CompanionEntity> entry : getActiveCompanions().entrySet()) {
+            String botId = entry.getKey();
+            CompanionEntity companion = entry.getValue();
+            if (companion.hasQueuedSteps() && !companion.isBusyWithTask()) {
+                CompanionEntity.QueuedStep next = companion.pollNextQueuedStep();
+                if (next != null) {
+                    ActionResult res = executeAction(server, botId, next.action(), next.arg(), true);
+                    if (!res.ok()) {
+                        companion.clearStepQueue();
+                        companion.recordActionResult("chain stopped at " + next.action() + ": " + res.message());
+                    }
+                }
+            }
         }
     }
 
@@ -589,6 +613,92 @@ public final class CompanionManager {
                         "count", req.count()
                 ));
             });
+            case "view_chest", "chest" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                companion.startChestTask(CompanionChestGoal.Operation.VIEW, "", 0);
+                return ActionResult.success("viewing_chest", Map.of("bot_id", botId));
+            });
+            case "remember", "mark" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                String placeName = CompanionEntity.normalizePlaceName(arg.isBlank() ? "base" : arg);
+                if (placeName.isEmpty()) {
+                    return ActionResult.failure("missing_place_name");
+                }
+                BlockPos here = companion.blockPosition();
+                companion.rememberPlace(placeName, here);
+                companion.recordActionResult("remembered " + placeName + " at " + here.getX() + "," + here.getY() + "," + here.getZ());
+                return ActionResult.success("remembered_place", Map.of(
+                        "bot_id", botId,
+                        "place", placeName,
+                        "x", here.getX(),
+                        "y", here.getY(),
+                        "z", here.getZ()
+                ));
+            });
+            case "goto" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                if (arg.isBlank()) {
+                    return ActionResult.failure("missing_destination");
+                }
+                String[] parts = arg.trim().split("\\s+");
+                if (parts.length >= 3 && isInteger(parts[0]) && isInteger(parts[1]) && isInteger(parts[2])) {
+                    BlockPos coords = new BlockPos(
+                            Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2])
+                    );
+                    companion.startGotoTask(coords, parts[0] + "," + parts[1] + "," + parts[2]);
+                    return ActionResult.success("going_to", Map.of(
+                            "bot_id", botId, "x", coords.getX(), "y", coords.getY(), "z", coords.getZ()
+                    ));
+                }
+                String placeName = CompanionEntity.normalizePlaceName(arg);
+                Optional<BlockPos> saved = companion.recallPlace(placeName);
+                if (saved.isEmpty()) {
+                    companion.sayInChat("don't remember a place called " + arg.trim() + ".");
+                    return ActionResult.failure("unknown_place");
+                }
+                BlockPos dest = saved.get();
+                companion.startGotoTask(dest, placeName);
+                return ActionResult.success("going_to", Map.of(
+                        "bot_id", botId, "place", placeName,
+                        "x", dest.getX(), "y", dest.getY(), "z", dest.getZ()
+                ));
+            });
+            case "behavior", "mode_flag" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                String[] parts = arg.trim().split("\\s+");
+                if (parts.length < 2) {
+                    return ActionResult.failure("usage_behavior_flag_on_off");
+                }
+                boolean enabled = parts[1].equalsIgnoreCase("on") || parts[1].equalsIgnoreCase("true") || parts[1].equals("1");
+                String updated = companion.getBehaviors().setFlag(parts[0], enabled);
+                if (updated == null) {
+                    return ActionResult.failure("unknown_behavior_flag");
+                }
+                companion.recordActionResult("behavior " + updated + "=" + (enabled ? "on" : "off"));
+                return ActionResult.success("behavior_updated", Map.of(
+                        "bot_id", botId, "flag", updated, "enabled", enabled
+                ));
+            });
+            case "surface" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                companion.startDigTask(CompanionDigGoal.DigStyle.SURFACE, companion.getDirection(), 10, 1);
+                return ActionResult.success("surfacing", Map.of("bot_id", botId));
+            });
+            case "chain" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                if (arg.isBlank()) {
+                    return ActionResult.failure("empty_chain");
+                }
+                List<CompanionEntity.QueuedStep> steps = new ArrayList<>();
+                for (String rawStep : arg.split(";")) {
+                    String trimmed = rawStep.trim();
+                    if (trimmed.isEmpty()) continue;
+                    String[] pair = trimmed.split("\\s+", 2);
+                    String stepAction = pair[0].toLowerCase();
+                    if ("chain".equals(stepAction)) continue; // prevent recursive chains
+                    steps.add(new CompanionEntity.QueuedStep(stepAction, pair.length > 1 ? pair[1].trim() : ""));
+                }
+                if (steps.isEmpty()) {
+                    return ActionResult.failure("empty_chain");
+                }
+                CompanionEntity.QueuedStep first = steps.removeFirst();
+                companion.enqueueSteps(steps);
+                return executeAction(server, botId, first.action(), first.arg(), ownerAuthorized);
+            });
             case "smelt", "cook" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 DropRequest req = parseDropArg(arg.isBlank() ? "any" : arg);
                 String target = CompanionSmeltGoal.normalizeSmeltQuery(req.itemQuery());
@@ -602,20 +712,31 @@ public final class CompanionManager {
             });
             case "dig", "tunnel", "clear" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 String lowerArg = arg == null ? "" : arg.trim().toLowerCase();
-                boolean isClear = "clear".equals(action) || lowerArg.contains("clear") || lowerArg.contains("area");
-                CompanionDigGoal.DigStyle style = isClear
-                        ? CompanionDigGoal.DigStyle.CLEAR
-                        : CompanionDigGoal.DigStyle.TUNNEL;
-                int length = 6;
+                CompanionDigGoal.DigStyle style;
+                if ("clear".equals(action) || lowerArg.contains("clear") || lowerArg.contains("area")) {
+                    style = CompanionDigGoal.DigStyle.CLEAR;
+                } else if (lowerArg.contains("down")) {
+                    style = CompanionDigGoal.DigStyle.DOWN;
+                } else if (lowerArg.contains("surface") || lowerArg.contains("up")) {
+                    style = CompanionDigGoal.DigStyle.SURFACE;
+                } else {
+                    style = CompanionDigGoal.DigStyle.TUNNEL;
+                }
+                int length = style == CompanionDigGoal.DigStyle.CLEAR ? 3 : 6;
+                int width = 3;
+                List<Integer> nums = new ArrayList<>();
                 for (String token : lowerArg.split("\\s+")) {
                     if (isInteger(token)) {
-                        length = Math.max(2, Math.min(12, Integer.parseInt(token)));
-                        break;
+                        nums.add(Integer.parseInt(token));
                     }
+                }
+                if (!nums.isEmpty()) {
+                    length = Math.max(2, Math.min(12, nums.getFirst()));
+                    width = nums.size() >= 2 ? Math.max(2, Math.min(9, nums.get(1))) : length;
                 }
                 ServerPlayer owner = findPreferredPlayer(server, companion.getOwnerName());
                 Direction dir = owner != null ? owner.getDirection() : companion.getDirection();
-                companion.startDigTask(style, dir, length);
+                companion.startDigTask(style, dir, length, width);
                 return ActionResult.success("digging", Map.of(
                         "bot_id", botId,
                         "style", style.name().toLowerCase(),
