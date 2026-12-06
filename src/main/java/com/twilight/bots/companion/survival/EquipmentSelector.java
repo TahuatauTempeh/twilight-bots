@@ -8,6 +8,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.equipment.Equippable;
+import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.List;
 
@@ -27,14 +28,23 @@ public final class EquipmentSelector {
     }
 
     public static int equipBestGear(CompanionEntity companion) {
+        int equippedCount = equipBestArmorAndShield(companion);
+        if (equipBestWeapon(companion)) {
+            equippedCount++;
+        }
+        return equippedCount;
+    }
+
+    /**
+     * Equips only armor and shield without overwriting the companion's active work tool
+     * (prevents tool-thrashing mid-mining when picking up cobblestone/logs!).
+     */
+    public static int equipBestArmorAndShield(CompanionEntity companion) {
         int equippedCount = 0;
         for (EquipmentSlot slot : ARMOR_SLOTS) {
             if (equipBestArmorForSlot(companion, slot)) {
                 equippedCount++;
             }
-        }
-        if (equipBestWeapon(companion)) {
-            equippedCount++;
         }
         if (equipShieldIfAvailable(companion)) {
             equippedCount++;
@@ -102,6 +112,49 @@ public final class EquipmentSelector {
             return false;
         }
         return scoreMaterialTier(CompanionInventory.getItemId(stack)) >= 20;
+    }
+
+    /**
+     * Native Mineflayer-style tool selector: scores every item in mainhand + backpack using
+     * Minecraft's real {@code getDestroySpeed(state)} and {@code isCorrectToolForDrops(state)}
+     * so vanilla, enchanted, and modded tools are chosen accurately before mining starts!
+     */
+    public static boolean equipBestToolForBlock(CompanionEntity companion, BlockState state) {
+        if (companion == null || state == null || state.isAir()) {
+            return false;
+        }
+        SimpleContainer container = companion.getBackpack().getContainer();
+        ItemStack current = companion.getItemBySlot(EquipmentSlot.MAINHAND);
+        float bestScore = scoreToolForState(current, state);
+        int bestIndex = -1;
+
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack candidate = container.getItem(i);
+            if (candidate.isEmpty()) continue;
+            float score = scoreToolForState(candidate, state);
+            if (score > bestScore + 0.01F) {
+                bestScore = score;
+                bestIndex = i;
+            }
+        }
+        if (bestIndex < 0) {
+            return bestScore > 1.0F;
+        }
+        ItemStack chosen = container.removeItem(bestIndex, 1);
+        if (!current.isEmpty()) {
+            companion.getBackpack().addItem(current);
+        }
+        companion.setItemSlot(EquipmentSlot.MAINHAND, chosen);
+        return true;
+    }
+
+    private static float scoreToolForState(ItemStack stack, BlockState state) {
+        if (stack == null || stack.isEmpty()) {
+            return 1.0F;
+        }
+        float speed = stack.getDestroySpeed(state);
+        boolean correct = stack.isCorrectToolForDrops(state);
+        return speed + (correct ? 50.0F : 0.0F);
     }
 
     public static boolean equipBestToolForBlock(CompanionEntity companion, String normalizedBlockQuery) {

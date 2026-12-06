@@ -25,14 +25,15 @@ import java.util.Objects;
  * Uses real equipped tools (Block.dropResources), avoids fluids/bedrock, and places torches when dark.
  */
 public final class CompanionDigGoal extends Goal {
-    private static final double DIG_REACH_SQ = 22.0;
-    private static final int BREAK_DELAY_TICKS = 12;
+    private static final double DIG_REACH = 4.8;
+    private static final double DIG_REACH_SQ = 23.04;
 
     private final CompanionEntity companion;
     private final Deque<BlockPos> queue = new ArrayDeque<>();
     private BlockPos currentTarget;
     private boolean initializedQueue = false;
     private int breakTimer = 0;
+    private int currentBreakDuration = 12;
     private int navCooldown = 0;
     private int stuckTicks = 0;
 
@@ -41,7 +42,10 @@ public final class CompanionDigGoal extends Goal {
         CLEAR
     }
 
-    public record DigTask(DigStyle style, Direction direction, int length) {
+    public record DigTask(DigStyle style, Direction direction, int length, int width) {
+        public DigTask(DigStyle style, Direction direction, int length) {
+            this(style, direction, length, 3);
+        }
     }
 
     public CompanionDigGoal(CompanionEntity companion) {
@@ -61,10 +65,14 @@ public final class CompanionDigGoal extends Goal {
 
     @Override
     public void stop() {
+        if (currentTarget != null && companion.level() instanceof ServerLevel level) {
+            level.destroyBlockProgress(companion.getId(), currentTarget, -1);
+        }
         queue.clear();
         currentTarget = null;
         initializedQueue = false;
         breakTimer = 0;
+        currentBreakDuration = 12;
         navCooldown = 0;
         stuckTicks = 0;
     }
@@ -90,6 +98,9 @@ public final class CompanionDigGoal extends Goal {
         }
 
         if (currentTarget == null || !isDiggable(level, currentTarget)) {
+            if (currentTarget != null) {
+                level.destroyBlockProgress(companion.getId(), currentTarget, -1);
+            }
             currentTarget = pollNextDiggable(level);
             breakTimer = 0;
             stuckTicks = 0;
@@ -97,24 +108,39 @@ public final class CompanionDigGoal extends Goal {
                 finish();
                 return;
             }
+            BlockState targetState = level.getBlockState(currentTarget);
+            EquipmentSelector.equipBestToolForBlock(companion, targetState);
+            currentBreakDuration = BlockInteractionHelper.computeBreakTicks(
+                    level, companion, currentTarget, targetState, companion.getMainHandItem()
+            );
         }
 
         Vec3 center = Vec3.atCenterOf(currentTarget);
-        companion.getLookControl().setLookAt(center.x, center.y, center.z);
+        var visibleHit = BlockInteractionHelper.findVisibleFaceHit(level, companion, currentTarget, DIG_REACH);
+        Vec3 lookPoint = visibleHit.orElse(center);
+        companion.getLookControl().setLookAt(lookPoint.x, lookPoint.y, lookPoint.z);
         double distSq = companion.distanceToSqr(center);
 
-        if (distSq <= DIG_REACH_SQ) {
+        if (visibleHit.isPresent() || distSq <= DIG_REACH_SQ) {
             companion.getNavigation().stop();
             stuckTicks = 0;
+            if (breakTimer == 0) {
+                BlockState state = level.getBlockState(currentTarget);
+                EquipmentSelector.equipBestToolForBlock(companion, state);
+                currentBreakDuration = BlockInteractionHelper.computeBreakTicks(
+                        level, companion, currentTarget, state, companion.getMainHandItem()
+                );
+            }
             breakTimer++;
-            if (breakTimer % 5 == 0) {
+            int crackStage = Math.min(9, (breakTimer * 10) / Math.max(1, currentBreakDuration));
+            level.destroyBlockProgress(companion.getId(), currentTarget, crackStage);
+            if (breakTimer == 1 || breakTimer % 6 == 0) {
                 companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
             }
-            if (breakTimer >= BREAK_DELAY_TICKS) {
+            if (breakTimer >= currentBreakDuration) {
                 breakTimer = 0;
+                level.destroyBlockProgress(companion.getId(), currentTarget, -1);
                 BlockState state = level.getBlockState(currentTarget);
-                String blockPath = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath().toLowerCase();
-                EquipmentSelector.equipBestToolForBlock(companion, blockPath);
                 Block.dropResources(
                         state, level, currentTarget,
                         level.getBlockEntity(currentTarget), companion, companion.getMainHandItem()
@@ -124,6 +150,10 @@ public final class CompanionDigGoal extends Goal {
                 currentTarget = null;
             }
             return;
+        }
+        if (breakTimer > 0) {
+            breakTimer = 0;
+            level.destroyBlockProgress(companion.getId(), currentTarget, -1);
         }
 
         if (navCooldown <= 0) {
@@ -153,9 +183,13 @@ public final class CompanionDigGoal extends Goal {
                 queue.addLast(base);
             }
         } else {
+            int clearLen = Math.max(2, Math.min(9, task.length()));
+            int clearWidth = Math.max(2, Math.min(9, task.width()));
+            int halfLeft = clearWidth / 2;
+            int halfRight = clearWidth - 1 - halfLeft;
             Direction right = forward.getClockWise();
-            for (int step = 1; step <= 3; step++) {
-                for (int side = -1; side <= 1; side++) {
+            for (int step = 1; step <= clearLen; step++) {
+                for (int side = -halfLeft; side <= halfRight; side++) {
                     BlockPos base = start.relative(forward, step).relative(right, side);
                     queue.addLast(base.above());
                     queue.addLast(base);

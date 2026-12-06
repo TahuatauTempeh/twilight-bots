@@ -39,8 +39,8 @@ public final class CompanionGatherGoal extends Goal {
     private static final int MINERAL_SEARCH_XZ = 22;
     private static final int SEARCH_RADIUS_Y = 7;
     private static final int MINERAL_SEARCH_Y = 10;
-    private static final double MINE_REACH_SQ = 27.0;  // ~5.2 blocks
-    private static final int BREAK_DELAY_TICKS = 14;   // ~0.7s per block
+    private static final double MINE_REACH = 5.1;
+    private static final double MINE_REACH_SQ = 26.01;  // ~5.1 blocks
     private static final int STUCK_CHECK_TICKS = 20;
     private static final int GIVE_UP_STUCK_TICKS = 60;
     private static final long BLACKLIST_MS = 20_000L;
@@ -59,6 +59,7 @@ public final class CompanionGatherGoal extends Goal {
     private boolean startedSingleTree = false;
     private boolean minedAnyBlock = false;
     private int breakTimer = 0;
+    private int currentBreakDuration = 14;
     private int navCooldown = 0;
     private int stuckTicks = 0;
     private Vec3 lastCheckPos;
@@ -82,12 +83,16 @@ public final class CompanionGatherGoal extends Goal {
 
     @Override
     public void stop() {
+        if (currentTarget != null && companion.level() instanceof ServerLevel level) {
+            level.destroyBlockProgress(companion.getId(), currentTarget, -1);
+        }
         currentTarget = null;
         treeBasePos = null;
         activeTreeQueue.clear();
         startedSingleTree = false;
         minedAnyBlock = false;
         breakTimer = 0;
+        currentBreakDuration = 14;
         stuckTicks = 0;
         lastCheckPos = null;
     }
@@ -145,6 +150,9 @@ public final class CompanionGatherGoal extends Goal {
         }
 
         if (currentTarget == null || !isValidTarget(level, currentTarget, normalizedQuery)) {
+            if (currentTarget != null) {
+                level.destroyBlockProgress(companion.getId(), currentTarget, -1);
+            }
             currentTarget = pickNextTarget(level, task, normalizedQuery);
             breakTimer = 0;
             stuckTicks = 0;
@@ -156,22 +164,39 @@ public final class CompanionGatherGoal extends Goal {
                 finishGathering();
                 return;
             }
+            BlockState targetState = level.getBlockState(currentTarget);
+            EquipmentSelector.equipBestToolForBlock(companion, targetState);
+            currentBreakDuration = BlockInteractionHelper.computeBreakTicks(
+                    level, companion, currentTarget, targetState, companion.getMainHandItem()
+            );
         }
 
         Vec3 targetCenter = Vec3.atCenterOf(currentTarget);
-        companion.getLookControl().setLookAt(targetCenter.x, targetCenter.y, targetCenter.z);
+        var visibleHit = BlockInteractionHelper.findVisibleFaceHit(level, companion, currentTarget, MINE_REACH);
+        Vec3 lookPoint = visibleHit.orElse(targetCenter);
+        companion.getLookControl().setLookAt(lookPoint.x, lookPoint.y, lookPoint.z);
         double distSq = companion.distanceToSqr(targetCenter);
 
-        if (distSq <= MINE_REACH_SQ) {
+        boolean canReachCleanly = visibleHit.isPresent() || (distSq <= MINE_REACH_SQ && isLogQuery(normalizedQuery));
+        if (canReachCleanly) {
             companion.getNavigation().stop();
             stuckTicks = 0;
+            BlockState targetState = level.getBlockState(currentTarget);
+            if (breakTimer == 0) {
+                EquipmentSelector.equipBestToolForBlock(companion, targetState);
+                currentBreakDuration = BlockInteractionHelper.computeBreakTicks(
+                        level, companion, currentTarget, targetState, companion.getMainHandItem()
+                );
+            }
             breakTimer++;
-            if (breakTimer % 5 == 0) {
+            int crackStage = Math.min(9, (breakTimer * 10) / Math.max(1, currentBreakDuration));
+            level.destroyBlockProgress(companion.getId(), currentTarget, crackStage);
+            if (breakTimer == 1 || breakTimer % 6 == 0) {
                 companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
             }
-            if (breakTimer >= BREAK_DELAY_TICKS) {
+            if (breakTimer >= currentBreakDuration) {
                 breakTimer = 0;
-                EquipmentSelector.equipBestToolForBlock(companion, normalizedQuery);
+                level.destroyBlockProgress(companion.getId(), currentTarget, -1);
                 if (isValidTarget(level, currentTarget, normalizedQuery)) {
                     BlockState brokenState = level.getBlockState(currentTarget);
                     Block.dropResources(
@@ -184,6 +209,7 @@ public final class CompanionGatherGoal extends Goal {
                     );
                     if (level.destroyBlock(currentTarget, false, companion, 512)) {
                         companion.decrementGatherTask();
+                        companion.setLastGatheredQuery(normalizedQuery);
                         minedAnyBlock = true;
                         if (!isLogQuery(normalizedQuery)) {
                             BasicCrafter.tryPlaceTorchIfDark(level, companion);
@@ -199,6 +225,10 @@ public final class CompanionGatherGoal extends Goal {
                 }
             }
             return;
+        }
+        if (breakTimer > 0) {
+            breakTimer = 0;
+            level.destroyBlockProgress(companion.getId(), currentTarget, -1);
         }
 
         if (navCooldown <= 0) {

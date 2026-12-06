@@ -34,6 +34,8 @@ public final class CompanionChestGoal extends Goal {
     private BlockPos chestPos;
     private int navCooldown = 0;
     private int timeoutTicks = 0;
+    private int alignTicks = 0;
+    private int closeLidTicks = 0;
 
     public enum Operation {
         STORE,
@@ -60,9 +62,15 @@ public final class CompanionChestGoal extends Goal {
 
     @Override
     public void stop() {
+        if (closeLidTicks > 0 && chestPos != null && companion.level() instanceof ServerLevel level) {
+            BlockState state = level.getBlockState(chestPos);
+            level.blockEvent(chestPos, state.getBlock(), 1, 0);
+        }
         chestPos = null;
         navCooldown = 0;
         timeoutTicks = 0;
+        alignTicks = 0;
+        closeLidTicks = 0;
     }
 
     @Override
@@ -97,14 +105,32 @@ public final class CompanionChestGoal extends Goal {
 
         Vec3 center = Vec3.atCenterOf(chestPos);
         companion.getLookControl().setLookAt(center.x, center.y, center.z);
+        if (closeLidTicks > 0) {
+            closeLidTicks--;
+            if (closeLidTicks == 0) {
+                BlockState state = level.getBlockState(chestPos);
+                level.blockEvent(chestPos, state.getBlock(), 1, 0);
+                companion.playSound(SoundEvents.CHEST_CLOSE, 0.5F, 1.0F);
+                finish();
+            }
+            return;
+        }
+
         if (companion.distanceToSqr(center) <= INTERACT_REACH_SQ) {
             companion.getNavigation().stop();
+            // Smooth look-before-act gate (head turns visibly toward chest before swinging)
+            if (alignTicks < 6 && !BlockInteractionHelper.isLookingRoughlyAt(companion, center, 28.0F)) {
+                alignTicks++;
+                return;
+            }
             Container container = resolveContainer(level, chestPos);
             if (container == null) {
                 companion.sayInChat("no chest nearby.");
                 finish();
                 return;
             }
+            BlockState chestState = level.getBlockState(chestPos);
+            level.blockEvent(chestPos, chestState.getBlock(), 1, 1); // animate chest lid opening!
             int moved = task.operation() == Operation.STORE
                     ? transferBackpackToChest(companion.getBackpack().getContainer(), container, task.itemQuery(), task.count())
                     : transferChestToBackpack(container, companion.getBackpack(), task.itemQuery(), task.count());
@@ -118,7 +144,7 @@ public final class CompanionChestGoal extends Goal {
             } else if (task.operation() == Operation.TAKE) {
                 EquipmentSelector.equipBestGear(companion);
             }
-            finish();
+            closeLidTicks = 10; // close lid smoothly after 0.5s
             return;
         }
 
