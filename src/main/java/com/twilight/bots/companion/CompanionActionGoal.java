@@ -62,7 +62,26 @@ public final class CompanionActionGoal extends Goal {
             case FOLLOW, GUARD -> tickFollowPlayer(serverLevel, false);
             case COME -> tickFollowPlayer(serverLevel, true);
             case ROAM -> tickRoam(serverLevel);
+            case RECOVER -> tickRecover();
             default -> companion.getNavigation().stop();
+        }
+    }
+
+    private void tickRecover() {
+        BlockPos deathPos = companion.getLastDeathPos();
+        if (deathPos == null) {
+            companion.setMode(CompanionMode.STAY);
+            return;
+        }
+        double distSq = companion.distanceToSqr(Vec3.atCenterOf(deathPos));
+        if (distSq <= FOLLOW_STOP_DIST_SQ) {
+            companion.getNavigation().stop();
+            companion.setMode(CompanionMode.STAY);
+            return;
+        }
+        if (recalcCooldownTicks <= 0) {
+            companion.getNavigation().moveTo(deathPos.getX() + 0.5, deathPos.getY(), deathPos.getZ() + 0.5, WALK_SPEED);
+            recalcCooldownTicks = 12;
         }
     }
 

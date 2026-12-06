@@ -1,11 +1,16 @@
 package com.twilight.bots.companion;
 
+import com.twilight.bots.companion.survival.CompanionGatherGoal;
+import com.twilight.bots.companion.survival.CompanionSurvivalGoal;
+import com.twilight.bots.companion.survival.EquipmentSelector;
+import com.twilight.bots.companion.survival.SurvivalReflexController;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.PathfinderMob;
@@ -25,11 +30,13 @@ import net.minecraft.world.level.storage.ValueOutput;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * In-world humanoid AI companion entity for Twilight Bots (Tahucchi, Waguri, Madoka, etc.).
- * Runs native Minecraft pathfinding, item pickup, held equipment, and custom skins cleanly
- * across Singleplayer, LAN, and Dedicated Servers.
+ * Runs native Minecraft pathfinding, item pickup, held equipment, custom skins,
+ * and 0-token Java survival instincts cleanly across Singleplayer, LAN, and Dedicated Servers.
  */
 public class CompanionEntity extends PathfinderMob {
     public static final int MAX_HUNGER = 20;
@@ -42,13 +49,20 @@ public class CompanionEntity extends PathfinderMob {
             SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.STRING);
 
     private final CompanionInventory backpack = new CompanionInventory();
+    private final SurvivalReflexController survivalReflexes = new SurvivalReflexController(this);
 
     private String ownerName = "";
     private String targetPlayerName = "";
     private String lookTargetName = "";
+    private String attackTargetFilter = "";
+    private CompanionGatherGoal.GatherTask gatherTask;
     private BlockPos homePos;
+    private BlockPos lastDeathPos;
     private int hunger = MAX_HUNGER;
     private int pickupCooldownTicks = 0;
+
+    private Consumer<CompanionEntity> lowHealthListener;
+    private BiConsumer<CompanionEntity, BlockPos> deathListener;
 
     public CompanionEntity(EntityType<? extends PathfinderMob> entityType, Level level) {
         super(entityType, level);
@@ -75,15 +89,18 @@ public class CompanionEntity extends PathfinderMob {
     @Override
     protected void registerGoals() {
         this.goalSelector.addGoal(0, new FloatGoal(this));
-        this.goalSelector.addGoal(1, new CompanionActionGoal(this));
-        this.goalSelector.addGoal(2, new LookAtPlayerGoal(this, Player.class, 8.0F));
-        this.goalSelector.addGoal(3, new RandomLookAroundGoal(this));
+        this.goalSelector.addGoal(1, new CompanionSurvivalGoal(this));
+        this.goalSelector.addGoal(2, new CompanionGatherGoal(this));
+        this.goalSelector.addGoal(3, new CompanionActionGoal(this));
+        this.goalSelector.addGoal(4, new LookAtPlayerGoal(this, Player.class, 8.0F));
+        this.goalSelector.addGoal(5, new RandomLookAroundGoal(this));
     }
 
     @Override
     public void aiStep() {
         super.aiStep();
-        if (!this.level().isClientSide() && this.isAlive()) {
+        if (this.level() instanceof ServerLevel serverLevel && this.isAlive()) {
+            survivalReflexes.tick(serverLevel, lowHealthListener);
             if (pickupCooldownTicks > 0) {
                 pickupCooldownTicks--;
             } else {
@@ -91,6 +108,21 @@ public class CompanionEntity extends PathfinderMob {
                 pickupCooldownTicks = 10;
             }
         }
+    }
+
+    @Override
+    public void die(DamageSource damageSource) {
+        if (this.level() instanceof ServerLevel serverLevel) {
+            BlockPos deathPos = this.blockPosition();
+            this.lastDeathPos = deathPos;
+            for (ItemStack dropped : backpack.drainAll()) {
+                this.spawnAtLocation(serverLevel, dropped, 0.2F);
+            }
+            if (deathListener != null) {
+                deathListener.accept(this, deathPos);
+            }
+        }
+        super.die(damageSource);
     }
 
     private void pickupNearbyItems() {
@@ -120,6 +152,14 @@ public class CompanionEntity extends PathfinderMob {
         this.setCustomNameVisible(true);
     }
 
+    public void setLowHealthListener(Consumer<CompanionEntity> lowHealthListener) {
+        this.lowHealthListener = lowHealthListener;
+    }
+
+    public void setDeathListener(BiConsumer<CompanionEntity, BlockPos> deathListener) {
+        this.deathListener = deathListener;
+    }
+
     public String getBotId() {
         return this.entityData.get(DATA_BOT_ID);
     }
@@ -144,12 +184,47 @@ public class CompanionEntity extends PathfinderMob {
         this.lookTargetName = lookTargetName == null ? "" : lookTargetName.trim();
     }
 
+    public String getAttackTargetFilter() {
+        return attackTargetFilter;
+    }
+
+    public void setAttackTargetFilter(String attackTargetFilter) {
+        this.attackTargetFilter = attackTargetFilter == null ? "" : attackTargetFilter.trim();
+    }
+
+    public CompanionGatherGoal.GatherTask getGatherTask() {
+        return gatherTask;
+    }
+
+    public void startGatherTask(String blockQuery, int count) {
+        this.gatherTask = new CompanionGatherGoal.GatherTask(blockQuery, Math.max(1, count));
+        this.setMode(CompanionMode.MINE);
+    }
+
+    public void decrementGatherTask() {
+        if (this.gatherTask != null) {
+            this.gatherTask = this.gatherTask.decrement();
+        }
+    }
+
+    public void clearGatherTask() {
+        this.gatherTask = null;
+    }
+
     public BlockPos getHomePos() {
         return homePos != null ? homePos : this.blockPosition();
     }
 
     public void setHomePos(BlockPos homePos) {
         this.homePos = homePos;
+    }
+
+    public BlockPos getLastDeathPos() {
+        return lastDeathPos;
+    }
+
+    public void setLastDeathPos(BlockPos lastDeathPos) {
+        this.lastDeathPos = lastDeathPos;
     }
 
     public CompanionMode getMode() {
@@ -160,6 +235,12 @@ public class CompanionEntity extends PathfinderMob {
         CompanionMode safeMode = mode == null ? CompanionMode.IDLE : mode;
         this.entityData.set(DATA_MODE, safeMode.getWireName());
         setSitting(safeMode == CompanionMode.SIT);
+        if (safeMode != CompanionMode.SLEEP && this.isSleeping()) {
+            this.stopSleeping();
+        }
+        if (safeMode != CompanionMode.MINE) {
+            this.gatherTask = null;
+        }
     }
 
     public boolean isSitting() {
@@ -186,8 +267,16 @@ public class CompanionEntity extends PathfinderMob {
         return backpack;
     }
 
+    public boolean eatFromBackpack() {
+        return survivalReflexes.tryEatFromBackpack();
+    }
+
+    public int equipBestGear() {
+        return EquipmentSelector.equipBestGear(this);
+    }
+
     public void triggerJump() {
-        if (!isSitting() && this.onGround()) {
+        if (!isSitting() && !isSleeping() && this.onGround()) {
             this.jumpFromGround();
         }
     }
@@ -223,6 +312,7 @@ public class CompanionEntity extends PathfinderMob {
         map.put("owner", ownerName);
         map.put("mode", getMode().getWireName());
         map.put("sitting", isSitting());
+        map.put("sleeping", isSleeping());
         map.put("health", Math.round(getHealth() * 10.0) / 10.0);
         map.put("max_health", Math.round(getMaxHealth() * 10.0) / 10.0);
         map.put("hunger", hunger);
@@ -230,6 +320,7 @@ public class CompanionEntity extends PathfinderMob {
         map.put("y", Math.round(getY() * 10.0) / 10.0);
         map.put("z", Math.round(getZ() * 10.0) / 10.0);
         map.put("mainhand", CompanionInventory.getItemId(getItemBySlot(EquipmentSlot.MAINHAND)));
+        map.put("offhand", CompanionInventory.getItemId(getItemBySlot(EquipmentSlot.OFFHAND)));
         map.put("inventory", backpack.summarize());
         return map;
     }

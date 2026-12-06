@@ -11,6 +11,7 @@ public enum BridgeEventType {
     PLAYER_JOIN("player_join"),
     PLAYER_LEAVE("player_leave"),
     PLAYER_DEATH("player_death"),
+    LOW_HEALTH("low_health"),
     NIGHTFALL("nightfall"),
     BOT_STATUS("bot_status");
 
