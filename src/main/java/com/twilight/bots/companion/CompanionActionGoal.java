@@ -1,5 +1,6 @@
 package com.twilight.bots.companion;
 
+import com.twilight.bots.companion.survival.MovementAssist;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -12,18 +13,22 @@ import java.util.Objects;
 
 /**
  * Clean OOP AI goal controlling a CompanionEntity's movement and look behavior
- * across ROAM, FOLLOW, COME, STAY, SIT, and IDLE modes without LLM calls.
+ * across ROAM, FOLLOW, COME, RECOVER, STAY, SIT, and IDLE modes with smooth hysteresis
+ * (no pacing jitter) and automatic jump-place recovery when stuck in pits.
  */
 public final class CompanionActionGoal extends Goal {
     private static final double WALK_SPEED = 1.05;
     private static final double CATCHUP_SPEED = 1.25;
-    private static final double FOLLOW_START_DIST_SQ = 12.25; // 3.5 blocks
-    private static final double FOLLOW_STOP_DIST_SQ = 6.25;   // 2.5 blocks
+    private static final double FOLLOW_START_DIST_SQ = 25.0;  // start moving once > 5.0 blocks away
+    private static final double FOLLOW_STOP_DIST_SQ = 7.84;   // settle comfortably at 2.8 blocks
     private static final double TELEPORT_DIST_SQ = 1600.0;    // 40 blocks
 
     private final CompanionEntity companion;
     private int recalcCooldownTicks = 0;
-    private int roamPauseTicks = 0;
+    private int roamPauseTicks = 60;
+    private int stuckTicks = 0;
+    private boolean activelyFollowing = false;
+    private Vec3 lastProgressPos;
 
     public CompanionActionGoal(CompanionEntity companion) {
         this.companion = Objects.requireNonNull(companion, "companion must not be null");
@@ -32,12 +37,13 @@ public final class CompanionActionGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        return true;
+        CompanionMode mode = companion.getMode();
+        return mode != CompanionMode.MINE && mode != CompanionMode.HUNT;
     }
 
     @Override
     public boolean canContinueToUse() {
-        return true;
+        return canUse();
     }
 
     @Override
@@ -54,6 +60,8 @@ public final class CompanionActionGoal extends Goal {
 
         CompanionMode mode = companion.getMode();
         if (companion.isSitting() || mode == CompanionMode.SIT || mode == CompanionMode.STAY || mode == CompanionMode.IDLE) {
+            activelyFollowing = false;
+            stuckTicks = 0;
             companion.getNavigation().stop();
             return;
         }
@@ -62,26 +70,8 @@ public final class CompanionActionGoal extends Goal {
             case FOLLOW, GUARD -> tickFollowPlayer(serverLevel, false);
             case COME -> tickFollowPlayer(serverLevel, true);
             case ROAM -> tickRoam(serverLevel);
-            case RECOVER -> tickRecover();
+            case RECOVER -> tickRecover(serverLevel);
             default -> companion.getNavigation().stop();
-        }
-    }
-
-    private void tickRecover() {
-        BlockPos deathPos = companion.getLastDeathPos();
-        if (deathPos == null) {
-            companion.setMode(CompanionMode.STAY);
-            return;
-        }
-        double distSq = companion.distanceToSqr(Vec3.atCenterOf(deathPos));
-        if (distSq <= FOLLOW_STOP_DIST_SQ) {
-            companion.getNavigation().stop();
-            companion.setMode(CompanionMode.STAY);
-            return;
-        }
-        if (recalcCooldownTicks <= 0) {
-            companion.getNavigation().moveTo(deathPos.getX() + 0.5, deathPos.getY(), deathPos.getZ() + 0.5, WALK_SPEED);
-            recalcCooldownTicks = 12;
         }
     }
 
@@ -99,6 +89,7 @@ public final class CompanionActionGoal extends Goal {
     private void tickFollowPlayer(ServerLevel level, boolean stopOnArrival) {
         ServerPlayer target = resolveTargetPlayer(level);
         if (target == null || target.isSpectator()) {
+            activelyFollowing = false;
             companion.getNavigation().stop();
             return;
         }
@@ -107,6 +98,8 @@ public final class CompanionActionGoal extends Goal {
         double distSq = companion.distanceToSqr(target);
 
         if (distSq <= FOLLOW_STOP_DIST_SQ) {
+            activelyFollowing = false;
+            stuckTicks = 0;
             companion.getNavigation().stop();
             if (stopOnArrival) {
                 companion.setMode(CompanionMode.STAY);
@@ -118,36 +111,106 @@ public final class CompanionActionGoal extends Goal {
             BlockPos safePos = target.blockPosition().offset(1, 0, 1);
             companion.teleportTo(safePos.getX() + 0.5, safePos.getY(), safePos.getZ() + 0.5);
             companion.getNavigation().stop();
+            activelyFollowing = false;
+            stuckTicks = 0;
             return;
         }
 
-        if (recalcCooldownTicks <= 0 && (stopOnArrival || distSq >= FOLLOW_START_DIST_SQ)) {
+        // Hysteresis prevents pacing forward/backward when hovering near stop distance
+        if (!stopOnArrival && !activelyFollowing && distSq < FOLLOW_START_DIST_SQ) {
+            return;
+        }
+        activelyFollowing = true;
+
+        if (recalcCooldownTicks <= 0) {
             double speed = distSq > 100.0 ? CATCHUP_SPEED : WALK_SPEED;
             companion.getNavigation().moveTo(target, speed);
-            recalcCooldownTicks = 10;
+            recalcCooldownTicks = 14;
         }
+
+        checkAndRecoverIfStuck(level, target.blockPosition());
+    }
+
+    private void tickRecover(ServerLevel level) {
+        BlockPos deathPos = companion.getLastDeathPos();
+        if (deathPos == null) {
+            companion.setMode(CompanionMode.STAY);
+            return;
+        }
+        double distSq = companion.distanceToSqr(Vec3.atCenterOf(deathPos));
+        if (distSq <= FOLLOW_STOP_DIST_SQ) {
+            companion.getNavigation().stop();
+            companion.setMode(CompanionMode.STAY);
+            stuckTicks = 0;
+            return;
+        }
+        if (recalcCooldownTicks <= 0) {
+            companion.getNavigation().moveTo(deathPos.getX() + 0.5, deathPos.getY(), deathPos.getZ() + 0.5, WALK_SPEED);
+            recalcCooldownTicks = 14;
+        }
+        checkAndRecoverIfStuck(level, deathPos);
     }
 
     private void tickRoam(ServerLevel level) {
         if (companion.getNavigation().isInProgress()) {
+            // Stop cleanly if stuck on a ledge while roaming instead of pacing back and forth
+            stuckTicks++;
+            if (stuckTicks >= 30) {
+                Vec3 nowPos = companion.position();
+                if (MovementAssist.isStuck(lastProgressPos, nowPos)) {
+                    companion.getNavigation().stop();
+                    roamPauseTicks = 80 + companion.getRandom().nextInt(80);
+                }
+                lastProgressPos = nowPos;
+                stuckTicks = 0;
+            }
             return;
         }
+        stuckTicks = 0;
+
         if (roamPauseTicks > 0) {
             roamPauseTicks--;
             return;
         }
 
         Vec3 anchor = resolveRoamAnchor(level);
-        Vec3 targetPos = DefaultRandomPos.getPosTowards(companion, 10, 4, anchor, Math.PI / 2.0);
+        Vec3 targetPos = DefaultRandomPos.getPosTowards(companion, 9, 2, anchor, Math.PI / 2.0);
         if (targetPos == null) {
-            targetPos = DefaultRandomPos.getPos(companion, 8, 4);
+            targetPos = DefaultRandomPos.getPos(companion, 7, 2);
         }
-        if (targetPos != null) {
-            companion.getNavigation().moveTo(targetPos.x, targetPos.y, targetPos.z, 0.85);
-            roamPauseTicks = 40 + companion.getRandom().nextInt(60);
+        if (targetPos != null && companion.position().distanceToSqr(targetPos) >= 9.0) {
+            companion.getNavigation().moveTo(targetPos.x, targetPos.y, targetPos.z, 0.82);
+            lastProgressPos = companion.position();
+            roamPauseTicks = 80 + companion.getRandom().nextInt(100); // chill 4–9s pauses
         } else {
-            roamPauseTicks = 30;
+            roamPauseTicks = 60;
         }
+    }
+
+    private void checkAndRecoverIfStuck(ServerLevel level, BlockPos goalPos) {
+        stuckTicks++;
+        if (stuckTicks < 25) {
+            return;
+        }
+        stuckTicks = 0;
+        Vec3 nowPos = companion.position();
+        if (MovementAssist.isStuck(lastProgressPos, nowPos)) {
+            if (goalPos.getY() > companion.blockPosition().getY()) {
+                if (MovementAssist.tryPillarUp(level, companion)) {
+                    lastProgressPos = companion.position();
+                    return;
+                }
+            }
+            Vec3 look = companion.getLookAngle();
+            BlockPos front = BlockPos.containing(
+                    companion.getX() + look.x,
+                    companion.getY() + 1.0,
+                    companion.getZ() + look.z
+            );
+            MovementAssist.tryClearSoftObstacle(level, companion, front);
+            companion.triggerJump();
+        }
+        lastProgressPos = nowPos;
     }
 
     private Vec3 resolveRoamAnchor(ServerLevel level) {

@@ -12,7 +12,7 @@
     "apiKey": "REPLACE_WITH_SCOPED_KEY_OR_USE_ENV_TWILIGHT_SUPABASE_KEY",
     "eventsTable": "mc_events",
     "commandsTable": "mc_commands",
-    "pollIntervalMs": 1500
+    "pollIntervalMs": 750
   },
   "bots": [
     {

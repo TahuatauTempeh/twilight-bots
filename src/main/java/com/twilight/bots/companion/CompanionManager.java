@@ -1,5 +1,6 @@
 package com.twilight.bots.companion;
 
+import com.twilight.bots.companion.survival.BasicCrafter;
 import com.twilight.bots.config.BotProfile;
 import com.twilight.bots.config.TwilightConfig;
 import net.minecraft.core.BlockPos;
@@ -33,6 +34,7 @@ public final class CompanionManager {
     private volatile Consumer<CompanionEntity> lowHealthListener;
     private volatile Consumer<CompanionEntity> joinListener;
     private volatile Consumer<String> leaveListener;
+    private volatile Consumer<CompanionEntity> statusSyncListener;
 
     public CompanionManager(TwilightConfig config) {
         this.config = Objects.requireNonNull(config, "config must not be null");
@@ -55,6 +57,13 @@ public final class CompanionManager {
 
     public void setLeaveListener(Consumer<String> leaveListener) {
         this.leaveListener = leaveListener;
+    }
+
+    public void setStatusSyncListener(Consumer<CompanionEntity> statusSyncListener) {
+        this.statusSyncListener = statusSyncListener;
+        for (CompanionEntity entity : activeCompanions.values()) {
+            entity.setStatusChangeListener(statusSyncListener);
+        }
     }
 
     public boolean isInviteOnly(String rawBotId) {
@@ -148,6 +157,7 @@ public final class CompanionManager {
         companion.configureIdentity(profile.getBotId(), profile.getDisplayName(), profile.getOwner());
         companion.setMode(CompanionMode.ROAM);
         companion.setLowHealthListener(lowHealthListener);
+        companion.setStatusChangeListener(statusSyncListener);
         companion.setDeathListener((dead, pos) -> {
             lastDeathPositions.put(dead.getBotId(), pos);
             activeCompanions.remove(dead.getBotId());
@@ -318,6 +328,33 @@ public final class CompanionManager {
                         "block", mineReq.blockQuery(),
                         "count", mineReq.count()
                 ));
+            });
+            case "craft" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                MineRequest craftReq = parseMineArg(arg.isBlank() ? "" : arg);
+                if (craftReq.blockQuery().isEmpty()) {
+                    var autoCrafted = BasicCrafter.autoCraftMissingBasics(companion);
+                    companion.notifyStatusChanged();
+                    return ActionResult.success(
+                            autoCrafted.isEmpty() ? "nothing_to_craft" : "auto_crafted",
+                            Map.of("bot_id", botId, "crafted", autoCrafted, "status", companion.toStatusMap())
+                    );
+                }
+                int count = arg.trim().contains(" ") ? craftReq.count() : 1;
+                BasicCrafter.CraftResult crafted = BasicCrafter.craft(companion, craftReq.blockQuery(), count);
+                companion.notifyStatusChanged();
+                if (!crafted.ok()) {
+                    return ActionResult.failure(crafted.message());
+                }
+                return ActionResult.success("crafted", Map.of(
+                        "bot_id", botId,
+                        "item", crafted.itemId(),
+                        "count", crafted.craftedCount(),
+                        "status", companion.toStatusMap()
+                ));
+            });
+            case "hunt" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                companion.setMode(CompanionMode.HUNT);
+                return ActionResult.success("hunting", companion.toStatusMap());
             });
             case "recover" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 BlockPos deathPos = companion.getLastDeathPos();
