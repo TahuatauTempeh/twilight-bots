@@ -5,11 +5,15 @@ import com.twilight.bots.companion.CompanionMode;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.util.DefaultRandomPos;
 import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
+import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.block.BedBlock;
@@ -31,9 +35,12 @@ import java.util.Objects;
  */
 public final class CompanionSurvivalGoal extends Goal {
     private static final double SELF_DEFENSE_RANGE = 6.5;
-    private static final double GUARD_RANGE = 14.0;
+    private static final double GUARD_RANGE = 16.0;
     private static final double ATTACK_REACH_SQ = 7.5;
+    private static final double RANGED_MAX_DIST_SQ = 324.0; // 18 blocks
+    private static final double RANGED_MIN_DIST_SQ = 20.25; // 4.5 blocks
     private static final int ATTACK_COOLDOWN_TICKS = 16;
+    private static final int RANGED_COOLDOWN_TICKS = 26;
     private static final int BED_SEARCH_RADIUS = 12;
 
     private final CompanionEntity companion;
@@ -149,9 +156,42 @@ public final class CompanionSurvivalGoal extends Goal {
     }
 
     private void tickFight(ServerLevel level, LivingEntity target) {
-        EquipmentSelector.equipBestWeapon(companion);
         companion.getLookControl().setLookAt(target, 30.0F, 30.0F);
         double distSq = companion.distanceToSqr(target);
+
+        boolean hasRangedAmmo = EquipmentSelector.hasRangedWeaponWithAmmo(companion);
+        boolean hasMelee = EquipmentSelector.hasMeleeWeapon(companion);
+        boolean useRanged = hasRangedAmmo && (distSq > RANGED_MIN_DIST_SQ || !hasMelee);
+
+        if (useRanged) {
+            EquipmentSelector.equipBestRangedWeapon(companion);
+            boolean canSee = companion.getSensing().hasLineOfSight(target);
+            if (distSq <= RANGED_MAX_DIST_SQ && canSee) {
+                if (distSq < 16.0 && !hasMelee && navCooldown <= 0) {
+                    Vec3 away = DefaultRandomPos.getPosAway(companion, 8, 3, target.position());
+                    if (away != null) {
+                        companion.getNavigation().moveTo(away.x, away.y, away.z, 1.15);
+                    }
+                    navCooldown = 14;
+                } else {
+                    companion.getNavigation().stop();
+                }
+                if (attackCooldown <= 0) {
+                    shootArrowAtTarget(level, target);
+                    attackCooldown = RANGED_COOLDOWN_TICKS;
+                }
+            } else if (navCooldown <= 0) {
+                companion.getNavigation().moveTo(target, 1.15);
+                navCooldown = 10;
+            }
+            return;
+        }
+
+        if (hasMelee) {
+            EquipmentSelector.equipBestMeleeWeapon(companion);
+        } else {
+            EquipmentSelector.equipBestWeapon(companion);
+        }
 
         if (distSq <= ATTACK_REACH_SQ) {
             companion.getNavigation().stop();
@@ -164,6 +204,29 @@ public final class CompanionSurvivalGoal extends Goal {
             companion.getNavigation().moveTo(target, 1.2);
             navCooldown = 8;
         }
+    }
+
+    private void shootArrowAtTarget(ServerLevel level, LivingEntity target) {
+        ItemStack arrowStack = EquipmentSelector.consumeOneArrow(companion);
+        if (arrowStack.isEmpty()) {
+            return;
+        }
+        ItemStack weapon = companion.getMainHandItem();
+        AbstractArrow arrow = ProjectileUtil.getMobArrow(companion, arrowStack, 1.0F, weapon);
+        double dx = target.getX() - companion.getX();
+        double dy = target.getY(0.35) - arrow.getY();
+        double dz = target.getZ() - companion.getZ();
+        double horizDist = Math.sqrt(dx * dx + dz * dz);
+        arrow.shoot(dx, dy + horizDist * 0.2, dz, 1.65F, 4.0F);
+        level.addFreshEntity(arrow);
+        companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
+        boolean isCrossbow = weapon.getItem().toString().toLowerCase().contains("crossbow");
+        companion.playSound(
+                isCrossbow ? SoundEvents.CROSSBOW_SHOOT : SoundEvents.ARROW_SHOOT,
+                1.0F,
+                1.0F / (companion.getRandom().nextFloat() * 0.4F + 0.8F)
+        );
+        companion.notifyStatusChanged();
     }
 
     private void tickWalkToBed(ServerLevel level, BlockPos bedPos) {

@@ -430,6 +430,13 @@ public final class NaturalChatCommandParser {
         if (lower.matches(".*\\b(guard\\s+me|protect\\s+me|guard)\\b.*")) {
             return Optional.of(ParsedChatAction.simple("guard", senderName));
         }
+        if (lower.matches(".*\\b(kill\\s+mobs|fight\\s+mobs|attack\\s+mobs|shoot\\s+mobs|kill\\s+monsters|fight\\s+monsters)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("attack", ""));
+        }
+        Matcher attackSpecific = Pattern.compile("\\b(?:kill|attack|fight|shoot)\\s+(?:that\\s+|the\\s+|a\\s+)?(zombie|skeleton|creeper|spider|enderman|witch|pillager|slime|phantom|drowned|husk|stray)\\b").matcher(lower);
+        if (attackSpecific.find()) {
+            return Optional.of(ParsedChatAction.simple("attack", attackSpecific.group(1)));
+        }
         if (lower.matches(".*\\b(sit\\s+down|sit)\\b.*")) {
             return Optional.of(ParsedChatAction.simple("sit", ""));
         }

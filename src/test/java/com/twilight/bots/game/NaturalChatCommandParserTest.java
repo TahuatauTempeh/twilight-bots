@@ -219,5 +219,15 @@ class NaturalChatCommandParserTest {
         int stoneBareHand = BlockInteractionHelper.computeBreakTicksFromParams(1.5F, 1.0F, false);
         assertTrue(dirtWithShovel < stoneWithIronPick);
         assertTrue(stoneWithIronPick < stoneBareHand);
+
+        var killMobs = NaturalChatCommandParser.parse("tahucchi let's kill mobs", "TahuAtauTempeh");
+        assertTrue(killMobs.isPresent());
+        assertEquals("attack", killMobs.get().action());
+        assertEquals("", killMobs.get().arg());
+
+        var shootSkeleton = NaturalChatCommandParser.parse("tahucchi shoot that skeleton", "TahuAtauTempeh");
+        assertTrue(shootSkeleton.isPresent());
+        assertEquals("attack", shootSkeleton.get().action());
+        assertEquals("skeleton", shootSkeleton.get().arg());
     }
 }
