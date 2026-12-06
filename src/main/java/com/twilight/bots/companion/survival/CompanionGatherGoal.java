@@ -9,6 +9,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
@@ -25,21 +27,24 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 0-token Java resource gathering goal triggered by `mine <block> [count]` / `gather`.
+ * 0-token Java resource gathering goal triggered by natural chat or bridge commands.
  * - Strict whole-token block matching (never mines phantom/air/filler-word blocks!)
- * - Whole-tree chopping: when mining logs/trees, flood-fills the entire connected tree trunk
- *   (bottom to top) and finishes the WHOLE tree before moving on so trees are never left floating!
- * - Uses player-like reach, clears blocking leaves, and jump-pillars if a log is above reach.
+ * - Whole-tree chopping: flood-fills the entire connected tree trunk (bottom to top)
+ *   and supports `singleTreeMode` ("mine a tree" -> chops 1 whole tree and stops!)
+ * - Spatial targeting: supports NEAR_WATER (water/beach), IN_FRONT_OF_PLAYER, and IN_FRONT_OF_BOT
+ * - Natural cobblestone support: asking for "cobblestone" also matches natural stone blocks
  */
 public final class CompanionGatherGoal extends Goal {
-    private static final int SEARCH_RADIUS_XZ = 16;
-    private static final int SEARCH_RADIUS_Y = 5;
-    private static final double MINE_REACH_SQ = 27.0;  // ~5.2 blocks (reaches full oak/birch trunks cleanly)
-    private static final int BREAK_DELAY_TICKS = 14;   // snappy ~0.7s per block
+    private static final int DEFAULT_SEARCH_XZ = 18;
+    private static final int MINERAL_SEARCH_XZ = 22;
+    private static final int SEARCH_RADIUS_Y = 7;
+    private static final int MINERAL_SEARCH_Y = 10;
+    private static final double MINE_REACH_SQ = 27.0;  // ~5.2 blocks
+    private static final int BREAK_DELAY_TICKS = 14;   // ~0.7s per block
     private static final int STUCK_CHECK_TICKS = 20;
     private static final int GIVE_UP_STUCK_TICKS = 60;
     private static final long BLACKLIST_MS = 20_000L;
-    private static final int MAX_TREE_LOGS = 18;
+    private static final int MAX_TREE_LOGS = 24;
 
     private static final Set<String> IGNORED_FILLER_QUERIES = Set.of(
             "the", "that", "this", "some", "down", "here", "there", "more", "all", "any", "one"
@@ -50,6 +55,7 @@ public final class CompanionGatherGoal extends Goal {
     private final Deque<BlockPos> activeTreeQueue = new ArrayDeque<>();
 
     private BlockPos currentTarget;
+    private boolean startedSingleTree = false;
     private int breakTimer = 0;
     private int navCooldown = 0;
     private int stuckTicks = 0;
@@ -76,6 +82,7 @@ public final class CompanionGatherGoal extends Goal {
     public void stop() {
         currentTarget = null;
         activeTreeQueue.clear();
+        startedSingleTree = false;
         breakTimer = 0;
         stuckTicks = 0;
         lastCheckPos = null;
@@ -98,12 +105,24 @@ public final class CompanionGatherGoal extends Goal {
             return;
         }
 
+        // If asked to mine stone/cobblestone/ore without a pickaxe, automatically prepare one!
+        if (requiresPickaxe(normalizedQuery) && !EquipmentSelector.hasPickaxe(companion)) {
+            if (!task.prepAttempted()) {
+                companion.setPendingFollowUpGather(task.withPrepAttempted());
+                companion.startCraftTask(new CompanionCraftGoal.CraftTask("wooden_pickaxe", 1, false));
+                companion.notifyStatusChanged();
+                return;
+            }
+            finishGathering();
+            return;
+        }
+
         if (navCooldown > 0) {
             navCooldown--;
         }
 
         if (currentTarget == null || !isValidTarget(level, currentTarget, normalizedQuery)) {
-            currentTarget = pickNextTarget(level, normalizedQuery);
+            currentTarget = pickNextTarget(level, task, normalizedQuery);
             breakTimer = 0;
             stuckTicks = 0;
             lastCheckPos = companion.position();
@@ -126,14 +145,26 @@ public final class CompanionGatherGoal extends Goal {
             }
             if (breakTimer >= BREAK_DELAY_TICKS) {
                 breakTimer = 0;
-                if (isValidTarget(level, currentTarget, normalizedQuery)
-                        && level.destroyBlock(currentTarget, true, companion, 512)) {
-                    companion.decrementGatherTask();
+                EquipmentSelector.equipBestToolForBlock(companion, normalizedQuery);
+                if (isValidTarget(level, currentTarget, normalizedQuery)) {
+                    BlockState brokenState = level.getBlockState(currentTarget);
+                    Block.dropResources(
+                            brokenState,
+                            level,
+                            currentTarget,
+                            level.getBlockEntity(currentTarget),
+                            companion,
+                            companion.getMainHandItem()
+                    );
+                    if (level.destroyBlock(currentTarget, false, companion, 512)) {
+                        companion.decrementGatherTask();
+                    }
                 }
                 currentTarget = null;
-                // Keep finishing the current tree trunk cleanly even if count hit 0 mid-tree!
-                if ((companion.getGatherTask() == null || companion.getGatherTask().remainingCount() <= 0)
-                        && activeTreeQueue.isEmpty()) {
+                boolean singleTreeDone = task.singleTreeMode() && startedSingleTree && activeTreeQueue.isEmpty();
+                boolean countDone = (companion.getGatherTask() == null
+                        || companion.getGatherTask().remainingCount() <= 0) && activeTreeQueue.isEmpty();
+                if (singleTreeDone || countDone) {
                     finishGathering();
                 }
             }
@@ -141,7 +172,6 @@ public final class CompanionGatherGoal extends Goal {
         }
 
         if (navCooldown <= 0) {
-            // Walk to the ground base below high logs so pathfinding succeeds cleanly
             BlockPos walkTarget = isLogQuery(normalizedQuery) ? findGroundNear(level, currentTarget) : currentTarget;
             companion.getNavigation().moveTo(walkTarget.getX() + 0.5, walkTarget.getY(), walkTarget.getZ() + 0.5, 1.08);
             navCooldown = 12;
@@ -165,7 +195,7 @@ public final class CompanionGatherGoal extends Goal {
         }
     }
 
-    private BlockPos pickNextTarget(ServerLevel level, String normalizedQuery) {
+    private BlockPos pickNextTarget(ServerLevel level, GatherTask task, String normalizedQuery) {
         while (!activeTreeQueue.isEmpty()) {
             BlockPos queued = activeTreeQueue.pollFirst();
             if (isValidTarget(level, queued, normalizedQuery) && !unreachableUntil.containsKey(queued)) {
@@ -173,10 +203,15 @@ public final class CompanionGatherGoal extends Goal {
             }
         }
 
-        BlockPos next = findBestReachableBlock(level, companion.blockPosition(), normalizedQuery);
+        if (task.singleTreeMode() && startedSingleTree) {
+            return null;
+        }
+
+        BlockPos next = findBestReachableBlock(level, companion.blockPosition(), task, normalizedQuery);
         if (next != null && isLogQuery(normalizedQuery)) {
             List<BlockPos> fullTree = collectConnectedTreeLogs(level, next);
             if (!fullTree.isEmpty()) {
+                startedSingleTree = true;
                 for (int i = 1; i < fullTree.size(); i++) {
                     activeTreeQueue.addLast(fullTree.get(i));
                 }
@@ -222,7 +257,6 @@ public final class CompanionGatherGoal extends Goal {
             }
         }
 
-        // Chop bottom-to-top so we stand cleanly at the base and never leave floating logs
         treeLogs.sort(Comparator.comparingInt(BlockPos::getY));
         return treeLogs;
     }
@@ -260,21 +294,35 @@ public final class CompanionGatherGoal extends Goal {
 
     private void finishGathering() {
         activeTreeQueue.clear();
+        startedSingleTree = false;
         companion.clearGatherTask();
+        CompanionCraftGoal.CraftTask nextCraft = companion.pollPendingFollowUpCraft();
+        if (nextCraft != null) {
+            companion.startCraftTask(nextCraft);
+            companion.notifyStatusChanged();
+            return;
+        }
         companion.setMode(CompanionMode.ROAM);
         companion.notifyStatusChanged();
     }
 
-    private BlockPos findBestReachableBlock(ServerLevel level, BlockPos origin, String normalizedQuery) {
+    private BlockPos findBestReachableBlock(
+            ServerLevel level, BlockPos origin, GatherTask task, String normalizedQuery
+    ) {
         long now = System.currentTimeMillis();
         unreachableUntil.entrySet().removeIf(entry -> entry.getValue() <= now);
+
+        int radiusXZ = isLogQuery(normalizedQuery) ? DEFAULT_SEARCH_XZ : MINERAL_SEARCH_XZ;
+        int radiusY = isLogQuery(normalizedQuery) ? SEARCH_RADIUS_Y : MINERAL_SEARCH_Y;
+        GatherHint hint = task.hint() != null ? task.hint() : GatherHint.NONE;
+        Vec3 focus = task.focusPoint();
 
         BlockPos best = null;
         double bestScore = Double.MAX_VALUE;
 
-        for (int dx = -SEARCH_RADIUS_XZ; dx <= SEARCH_RADIUS_XZ; dx++) {
-            for (int dy = -SEARCH_RADIUS_Y; dy <= SEARCH_RADIUS_Y; dy++) {
-                for (int dz = -SEARCH_RADIUS_XZ; dz <= SEARCH_RADIUS_XZ; dz++) {
+        for (int dx = -radiusXZ; dx <= radiusXZ; dx++) {
+            for (int dy = -radiusY; dy <= radiusY; dy++) {
+                for (int dz = -radiusXZ; dz <= radiusXZ; dz++) {
                     BlockPos candidate = origin.offset(dx, dy, dz);
                     if (unreachableUntil.containsKey(candidate)) {
                         continue;
@@ -285,7 +333,9 @@ public final class CompanionGatherGoal extends Goal {
                     double horizDist = Math.hypot(dx, dz);
                     double heightPenalty = (dy > 2 ? dy * 3.5 : Math.abs(dy) * 1.5);
                     double exposedBonus = hasExposedSide(level, candidate) ? 0.0 : 12.0;
-                    double score = horizDist + heightPenalty + exposedBonus;
+                    double spatialAdjustment = computeSpatialScore(level, candidate, hint, focus);
+
+                    double score = horizDist + heightPenalty + exposedBonus + spatialAdjustment;
                     if (score < bestScore) {
                         bestScore = score;
                         best = candidate.immutable();
@@ -294,6 +344,30 @@ public final class CompanionGatherGoal extends Goal {
             }
         }
         return best;
+    }
+
+    private static double computeSpatialScore(ServerLevel level, BlockPos candidate, GatherHint hint, Vec3 focus) {
+        if (hint == GatherHint.NEAR_WATER) {
+            return isNearWaterOrBeach(level, candidate) ? -20.0 : 18.0;
+        }
+        if ((hint == GatherHint.IN_FRONT_OF_PLAYER || hint == GatherHint.IN_FRONT_OF_BOT) && focus != null) {
+            return Vec3.atCenterOf(candidate).distanceTo(focus) * 2.5;
+        }
+        return 0.0;
+    }
+
+    private static boolean isNearWaterOrBeach(ServerLevel level, BlockPos pos) {
+        for (int dx = -6; dx <= 6; dx += 2) {
+            for (int dy = -3; dy <= 1; dy++) {
+                for (int dz = -6; dz <= 6; dz += 2) {
+                    BlockState state = level.getBlockState(pos.offset(dx, dy, dz));
+                    if (state.is(Blocks.WATER) || state.is(Blocks.SAND)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean isValidTarget(ServerLevel level, BlockPos pos, String normalizedQuery) {
@@ -327,10 +401,22 @@ public final class CompanionGatherGoal extends Goal {
         return "log".equals(normalizedQuery) || normalizedQuery.endsWith("_log");
     }
 
-    /**
-     * Normalizes natural block names and rejects English filler words (like "the" or "it")
-     * so companions NEVER mine phantom or random substring-matched blocks!
-     */
+    public static boolean requiresPickaxe(String normalizedQuery) {
+        if (normalizedQuery == null || normalizedQuery.isEmpty()) {
+            return false;
+        }
+        return "cobblestone".equals(normalizedQuery)
+                || "stone".equals(normalizedQuery)
+                || normalizedQuery.endsWith("_ore")
+                || normalizedQuery.contains("deepslate")
+                || normalizedQuery.contains("sandstone")
+                || "andesite".equals(normalizedQuery)
+                || "diorite".equals(normalizedQuery)
+                || "granite".equals(normalizedQuery)
+                || "netherrack".equals(normalizedQuery)
+                || "obsidian".equals(normalizedQuery);
+    }
+
     public static String normalizeBlockQuery(String raw) {
         if (raw == null) {
             return "";
@@ -341,7 +427,7 @@ public final class CompanionGatherGoal extends Goal {
         }
         return switch (clean) {
             case "tree", "trees", "wood", "logs", "log" -> "log";
-            case "cobble", "rock", "rocks" -> "stone";
+            case "cobble", "cobblestone", "rock", "rocks" -> "cobblestone";
             case "coal" -> "coal_ore";
             case "iron" -> "iron_ore";
             case "gold" -> "gold_ore";
@@ -371,6 +457,10 @@ public final class CompanionGatherGoal extends Goal {
         if ("log".equals(normalizedQuery)) {
             return blockPath.endsWith("_log") || blockPath.endsWith("_stem");
         }
+        // Mining natural stone drops cobblestone in vanilla Minecraft!
+        if ("cobblestone".equals(normalizedQuery)) {
+            return "cobblestone".equals(blockPath) || "stone".equals(blockPath);
+        }
         return blockPath.equals(normalizedQuery)
                 || (fullId != null && fullId.equals(normalizedQuery))
                 || blockPath.endsWith("_" + normalizedQuery)
@@ -378,9 +468,36 @@ public final class CompanionGatherGoal extends Goal {
                 || blockPath.contains("_" + normalizedQuery + "_");
     }
 
-    public record GatherTask(String blockQuery, int remainingCount) {
+    public record GatherTask(
+            String blockQuery,
+            int remainingCount,
+            boolean singleTreeMode,
+            GatherHint hint,
+            Vec3 focusPoint,
+            boolean prepAttempted
+    ) {
+        public GatherTask(String blockQuery, int remainingCount) {
+            this(blockQuery, remainingCount, false, GatherHint.NONE, null, false);
+        }
+
+        public GatherTask(
+                String blockQuery,
+                int remainingCount,
+                boolean singleTreeMode,
+                GatherHint hint,
+                Vec3 focusPoint
+        ) {
+            this(blockQuery, remainingCount, singleTreeMode, hint, focusPoint, false);
+        }
+
         public GatherTask decrement() {
-            return new GatherTask(blockQuery, Math.max(0, remainingCount - 1));
+            return new GatherTask(
+                    blockQuery, Math.max(0, remainingCount - 1), singleTreeMode, hint, focusPoint, prepAttempted
+            );
+        }
+
+        public GatherTask withPrepAttempted() {
+            return new GatherTask(blockQuery, remainingCount, singleTreeMode, hint, focusPoint, true);
         }
     }
 }

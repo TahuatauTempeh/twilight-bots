@@ -14,6 +14,7 @@ import net.minecraft.server.level.ServerPlayer;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 
 /**
  * Listens to Minecraft gameplay events (chat, join/leave, death, nightfall)
@@ -21,7 +22,7 @@ import java.util.Objects;
  */
 public final class MinecraftEventBridge {
     private final BridgeManager bridgeManager;
-    private Runnable onPlayerChatHook;
+    private BiConsumer<ServerPlayer, String> onPlayerChatHook;
     private boolean registered = false;
     private Boolean wasDarkOutside = null;
 
@@ -29,7 +30,7 @@ public final class MinecraftEventBridge {
         this.bridgeManager = Objects.requireNonNull(bridgeManager, "bridgeManager must not be null");
     }
 
-    public void setOnPlayerChatHook(Runnable onPlayerChatHook) {
+    public void setOnPlayerChatHook(BiConsumer<ServerPlayer, String> onPlayerChatHook) {
         this.onPlayerChatHook = onPlayerChatHook;
     }
 
@@ -44,13 +45,14 @@ public final class MinecraftEventBridge {
             if (world == null || sender == null) {
                 return;
             }
+            String text = message.signedContent();
             if (onPlayerChatHook != null) {
-                onPlayerChatHook.run();
+                onPlayerChatHook.accept(sender, text);
             }
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("sender", sender.getName().getString());
             payload.put("sender_uuid", sender.getStringUUID());
-            payload.put("message", message.signedContent());
+            payload.put("message", text);
             bridgeManager.publishEvent(BridgeEvent.broadcast(BridgeEventType.CHAT, world, payload));
         });
 

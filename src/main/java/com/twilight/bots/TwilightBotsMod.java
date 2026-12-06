@@ -11,6 +11,7 @@ import com.twilight.bots.config.ConfigManager;
 import com.twilight.bots.config.TwilightConfig;
 import com.twilight.bots.game.CommandRouter;
 import com.twilight.bots.game.MinecraftEventBridge;
+import com.twilight.bots.game.NaturalChatCommandParser;
 import com.twilight.bots.game.ServerStatusSnapshot;
 import com.twilight.bots.game.TwilightCommands;
 import com.twilight.bots.world.HostType;
@@ -121,7 +122,11 @@ public final class TwilightBotsMod implements ModInitializer {
 
         bridgeManager.registerTransport(new LocalHttpTransport(config, bridgeManager, statusSnapshot::getSnapshot));
         bridgeManager.registerTransport(new SupabaseRelayTransport(config.getSupabaseBridge()));
-        eventBridge.setOnPlayerChatHook(() -> {
+        eventBridge.setOnPlayerChatHook((sender, text) -> {
+            if (sender.level() instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+                NaturalChatCommandParser.tryExecuteFromChat(
+                        serverLevel.getServer(), companionManager, sender, text);
+            }
             for (var companion : companionManager.getActiveCompanions().values()) {
                 companion.notifyStatusChanged();
             }

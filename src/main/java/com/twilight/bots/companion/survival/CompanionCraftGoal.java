@@ -72,6 +72,11 @@ public final class CompanionCraftGoal extends Goal {
             );
             if (outcome.ok()) {
                 EquipmentSelector.equipBestGear(companion);
+                finishCraft();
+                return;
+            }
+            if (tryGatherPrerequisiteWood(task)) {
+                return;
             }
             finishCraft();
             return;
@@ -83,6 +88,9 @@ public final class CompanionCraftGoal extends Goal {
             if (tablePos == null) {
                 tablePos = BasicCrafter.ensureCraftingTablePlaced(level, companion);
                 if (tablePos == null) {
+                    if (tryGatherPrerequisiteWood(task)) {
+                        return;
+                    }
                     finishCraft();
                     return;
                 }
@@ -99,6 +107,11 @@ public final class CompanionCraftGoal extends Goal {
             );
             if (outcome.ok()) {
                 EquipmentSelector.equipBestGear(companion);
+                finishCraft();
+                return;
+            }
+            if (tryGatherPrerequisiteWood(task)) {
+                return;
             }
             finishCraft();
         } else if (navCooldown <= 0) {
@@ -107,12 +120,41 @@ public final class CompanionCraftGoal extends Goal {
         }
     }
 
+    private boolean tryGatherPrerequisiteWood(CraftTask task) {
+        if (task.prepAttempted()) {
+            return false;
+        }
+        String q = task.itemQuery().toLowerCase();
+        boolean woodBased = q.contains("wood") || q.contains("plank") || q.contains("stick")
+                || q.contains("crafting_table") || q.contains("chest") || q.contains("pickaxe")
+                || q.contains("sword") || q.contains("axe") || q.contains("shovel") || q.contains("hoe")
+                || q.contains("door") || q.contains("boat") || q.contains("fence") || q.contains("torch");
+        if (!woodBased) {
+            return false;
+        }
+        companion.setPendingFollowUpCraft(new CraftTask(task.itemQuery(), task.count(), true));
+        companion.startGatherTask(new CompanionGatherGoal.GatherTask(
+                "log", 12, true, GatherHint.NONE, null, true
+        ));
+        companion.notifyStatusChanged();
+        return true;
+    }
+
     private void finishCraft() {
         companion.clearCraftTask();
+        CompanionGatherGoal.GatherTask nextGather = companion.pollPendingFollowUpGather();
+        if (nextGather != null) {
+            companion.startGatherTask(nextGather);
+            companion.notifyStatusChanged();
+            return;
+        }
         companion.setMode(CompanionMode.ROAM);
         companion.notifyStatusChanged();
     }
 
-    public record CraftTask(String itemQuery, int count) {
+    public record CraftTask(String itemQuery, int count, boolean prepAttempted) {
+        public CraftTask(String itemQuery, int count) {
+            this(itemQuery, count, false);
+        }
     }
 }
