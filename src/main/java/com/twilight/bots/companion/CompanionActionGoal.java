@@ -19,8 +19,8 @@ import java.util.Objects;
 public final class CompanionActionGoal extends Goal {
     private static final double WALK_SPEED = 1.05;
     private static final double CATCHUP_SPEED = 1.25;
-    private static final double FOLLOW_START_DIST_SQ = 25.0;  // start moving once > 5.0 blocks away
-    private static final double FOLLOW_STOP_DIST_SQ = 7.84;   // settle comfortably at 2.8 blocks
+    private static final double FOLLOW_START_DIST_SQ = 12.25; // start moving cleanly once > 3.5 blocks away
+    private static final double FOLLOW_STOP_DIST_SQ = 6.25;   // settle comfortably at 2.5 blocks
     private static final double TELEPORT_DIST_SQ = 1600.0;    // 40 blocks
 
     private final CompanionEntity companion;
@@ -38,7 +38,7 @@ public final class CompanionActionGoal extends Goal {
     @Override
     public boolean canUse() {
         CompanionMode mode = companion.getMode();
-        return mode != CompanionMode.MINE && mode != CompanionMode.HUNT;
+        return mode != CompanionMode.MINE && mode != CompanionMode.HUNT && mode != CompanionMode.CRAFT;
     }
 
     @Override

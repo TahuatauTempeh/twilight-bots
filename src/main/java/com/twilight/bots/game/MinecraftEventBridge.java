@@ -21,11 +21,16 @@ import java.util.Objects;
  */
 public final class MinecraftEventBridge {
     private final BridgeManager bridgeManager;
+    private Runnable onPlayerChatHook;
     private boolean registered = false;
     private Boolean wasDarkOutside = null;
 
     public MinecraftEventBridge(BridgeManager bridgeManager) {
         this.bridgeManager = Objects.requireNonNull(bridgeManager, "bridgeManager must not be null");
+    }
+
+    public void setOnPlayerChatHook(Runnable onPlayerChatHook) {
+        this.onPlayerChatHook = onPlayerChatHook;
     }
 
     public void registerHooks() {
@@ -38,6 +43,9 @@ public final class MinecraftEventBridge {
             WorldContext world = bridgeManager.getActiveWorld();
             if (world == null || sender == null) {
                 return;
+            }
+            if (onPlayerChatHook != null) {
+                onPlayerChatHook.run();
             }
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("sender", sender.getName().getString());

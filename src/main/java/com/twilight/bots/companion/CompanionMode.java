@@ -13,6 +13,7 @@ public enum CompanionMode {
     GUARD("guard"),
     ATTACK("attack"),
     MINE("mine"),
+    CRAFT("craft"),
     SLEEP("sleep"),
     RECOVER("recover"),
     HUNT("hunt");

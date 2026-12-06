@@ -1,0 +1,121 @@
+package com.twilight.bots.companion.survival;
+
+import com.twilight.bots.companion.CompanionEntity;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Lightweight 0-lag environmental vision scanner for CompanionEntity.
+ * Summarizes nearby trees/logs, useful stations (crafting table, furnace, bed, chest),
+ * ores, players, animals, and monsters so the bot brain actually "sees" its surroundings.
+ */
+public final class WorldScanner {
+    private static final int SCAN_RADIUS_XZ = 10;
+    private static final int SCAN_RADIUS_Y = 4;
+
+    private WorldScanner() {
+    }
+
+    public static Map<String, Object> scan(CompanionEntity companion) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (companion == null || !(companion.level() instanceof ServerLevel level)) {
+            return result;
+        }
+
+        BlockPos origin = companion.blockPosition();
+        result.put("time", level.isDarkOutside() ? "night" : "day");
+        result.put("can_see_sky", level.canSeeSky(origin));
+
+        Map<String, Double> nearestNotableBlocks = new LinkedHashMap<>();
+        for (int dx = -SCAN_RADIUS_XZ; dx <= SCAN_RADIUS_XZ; dx++) {
+            for (int dy = -SCAN_RADIUS_Y; dy <= SCAN_RADIUS_Y; dy++) {
+                for (int dz = -SCAN_RADIUS_XZ; dz <= SCAN_RADIUS_XZ; dz++) {
+                    BlockPos pos = origin.offset(dx, dy, dz);
+                    BlockState state = level.getBlockState(pos);
+                    if (state.isAir()) {
+                        continue;
+                    }
+                    String category = classifyNotableBlock(state);
+                    if (category == null) {
+                        continue;
+                    }
+                    double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                    nearestNotableBlocks.merge(category, dist, Math::min);
+                }
+            }
+        }
+
+        List<String> blockSummary = nearestNotableBlocks.entrySet().stream()
+                .sorted(Map.Entry.comparingByValue())
+                .limit(8)
+                .map(e -> e.getKey() + " (" + Math.round(e.getValue()) + "b)")
+                .toList();
+        result.put("nearby_blocks", blockSummary);
+
+        List<String> players = level.getEntitiesOfClass(
+                        Player.class,
+                        companion.getBoundingBox().inflate(18.0, 8.0, 18.0),
+                        p -> p.isAlive() && !p.isSpectator()
+                ).stream()
+                .sorted(Comparator.comparingDouble(companion::distanceToSqr))
+                .limit(5)
+                .map(p -> p.getName().getString() + " (" + Math.round(companion.distanceTo(p)) + "b)")
+                .toList();
+        result.put("nearby_players", players);
+
+        List<String> mobs = new ArrayList<>();
+        level.getEntitiesOfClass(
+                        Monster.class,
+                        companion.getBoundingBox().inflate(16.0, 6.0, 16.0),
+                        LivingEntity::isAlive
+                ).stream()
+                .sorted(Comparator.comparingDouble(companion::distanceToSqr))
+                .limit(4)
+                .forEach(m -> mobs.add(entityTypePath(m) + " (" + Math.round(companion.distanceTo(m)) + "b)"));
+        result.put("nearby_hostiles", mobs);
+
+        List<String> animals = level.getEntitiesOfClass(
+                        Animal.class,
+                        companion.getBoundingBox().inflate(16.0, 6.0, 16.0),
+                        LivingEntity::isAlive
+                ).stream()
+                .sorted(Comparator.comparingDouble(companion::distanceToSqr))
+                .limit(4)
+                .map(a -> entityTypePath(a) + " (" + Math.round(companion.distanceTo(a)) + "b)")
+                .toList();
+        result.put("nearby_animals", animals);
+
+        return result;
+    }
+
+    private static String classifyNotableBlock(BlockState state) {
+        if (state.is(Blocks.CRAFTING_TABLE)) return "crafting_table";
+        if (state.is(Blocks.FURNACE) || state.is(Blocks.BLAST_FURNACE) || state.is(Blocks.SMOKER)) return "furnace";
+        if (state.is(Blocks.CHEST) || state.is(Blocks.BARREL)) return "chest";
+        if (state.getBlock() instanceof BedBlock) return "bed";
+        if (state.is(Blocks.WATER)) return "water";
+
+        String path = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath().toLowerCase();
+        if (path.endsWith("_log")) return path;
+        if (path.endsWith("_ore")) return path;
+        return null;
+    }
+
+    private static String entityTypePath(LivingEntity entity) {
+        return BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getPath().toLowerCase();
+    }
+}
