@@ -15,6 +15,8 @@ import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -67,24 +69,39 @@ public final class BasicCrafter {
      * Places a matching BlockItem from the companion's backpack on solid ground right beside them.
      */
     public static BlockPos placeBlockNearSelf(ServerLevel level, CompanionEntity companion, String itemQuery) {
+        List<BlockPos> placed = placeBlocksNearSelf(level, companion, itemQuery, 1);
+        return placed.isEmpty() ? null : placed.getFirst();
+    }
+
+    /**
+     * Places up to {@code count} matching BlockItems from the companion's backpack on solid ground nearby.
+     */
+    public static List<BlockPos> placeBlocksNearSelf(
+            ServerLevel level, CompanionEntity companion, String itemQuery, int count
+    ) {
+        List<BlockPos> placedPositions = new ArrayList<>();
         if (level == null || companion == null || itemQuery == null || itemQuery.isBlank()) {
-            return null;
+            return placedPositions;
         }
-        BlockPos placePos = findPlaceableSpot(level, companion.blockPosition());
-        if (placePos == null) {
-            return null;
+        int targetCount = Math.max(1, Math.min(16, count));
+        for (int i = 0; i < targetCount; i++) {
+            BlockPos placePos = findPlaceableSpot(level, companion.blockPosition());
+            if (placePos == null) {
+                break;
+            }
+            Block blockToPlace = consumeMatchingBlockItem(companion, itemQuery);
+            if (blockToPlace == null) {
+                break;
+            }
+            level.setBlockAndUpdate(placePos, blockToPlace.defaultBlockState());
+            placedPositions.add(placePos);
         }
-
-        Block blockToPlace = consumeMatchingBlockItem(companion, itemQuery);
-        if (blockToPlace == null) {
-            return null;
+        if (!placedPositions.isEmpty()) {
+            companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
+            companion.playSound(SoundEvents.WOOD_PLACE, 0.85F, 1.0F);
+            companion.notifyStatusChanged();
         }
-
-        level.setBlockAndUpdate(placePos, blockToPlace.defaultBlockState());
-        companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
-        companion.playSound(SoundEvents.WOOD_PLACE, 0.85F, 1.0F);
-        companion.notifyStatusChanged();
-        return placePos;
+        return placedPositions;
     }
 
     /**
@@ -266,12 +283,20 @@ public final class BasicCrafter {
     }
 
     private static BlockPos findPlaceableSpot(ServerLevel level, BlockPos origin) {
-        int[][] offsets = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
-        for (int dy = 0; dy <= 1; dy++) {
+        int[][] offsets = {
+                {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+                {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
+                {2, 0}, {-2, 0}, {0, 2}, {0, -2},
+                {2, 1}, {-2, 1}, {1, 2}, {-1, 2},
+                {2, -1}, {-2, -1}, {1, -2}, {-1, -2}
+        };
+        int[] dyOrder = {0, -1, 1};
+        for (int dy : dyOrder) {
             for (int[] off : offsets) {
                 BlockPos pos = origin.offset(off[0], dy, off[1]);
                 BlockPos below = pos.below();
                 if (level.getBlockState(pos).canBeReplaced()
+                        && level.getFluidState(pos).isEmpty()
                         && !level.getBlockState(below).getCollisionShape(level, below).isEmpty()) {
                     return pos.immutable();
                 }
@@ -289,12 +314,37 @@ public final class BasicCrafter {
                 continue;
             }
             String id = CompanionInventory.getItemId(stack).toLowerCase();
-            if (id.equals(query) || id.endsWith("_" + query) || ("planks".equals(query) && id.endsWith("_planks"))) {
+            if (matchesBlockItemId(id, query)) {
                 container.removeItem(i, 1);
                 return blockItem.getBlock();
             }
         }
         return null;
+    }
+
+    public static boolean matchesBlockItemId(String blockItemId, String normalizedQuery) {
+        if (blockItemId == null || blockItemId.isBlank() || normalizedQuery == null || normalizedQuery.isBlank()) {
+            return false;
+        }
+        if ("any_block".equals(normalizedQuery)) {
+            return !blockItemId.contains("bed") && !blockItemId.contains("tnt");
+        }
+        if ("log".equals(normalizedQuery)) {
+            return blockItemId.endsWith("_log") || blockItemId.endsWith("_stem");
+        }
+        if ("planks".equals(normalizedQuery)) {
+            return blockItemId.endsWith("_planks");
+        }
+        if (blockItemId.equals(normalizedQuery)
+                || blockItemId.endsWith("_" + normalizedQuery)
+                || blockItemId.startsWith(normalizedQuery + "_")) {
+            return true;
+        }
+        if (normalizedQuery.endsWith("s") && normalizedQuery.length() > 3) {
+            String singular = normalizedQuery.substring(0, normalizedQuery.length() - 1);
+            return blockItemId.equals(singular) || blockItemId.endsWith("_" + singular);
+        }
+        return false;
     }
 
     public static boolean hasAnyItemMatching(CompanionEntity companion, String suffix) {
@@ -368,7 +418,10 @@ public final class BasicCrafter {
         if (raw == null) return "";
         String clean = raw.trim().toLowerCase().replace(' ', '_');
         return switch (clean) {
+            case "log", "logs", "wood", "woods" -> "log";
+            case "block", "blocks", "any_block" -> "any_block";
             case "plank", "planks", "wood_planks" -> "planks";
+            case "cobble", "cobbles", "cobblestones" -> "cobblestone";
             case "stick", "sticks" -> "stick";
             case "sword", "wood_sword" -> "wooden_sword";
             case "pickaxe", "pick", "wood_pickaxe" -> "wooden_pickaxe";
@@ -377,7 +430,10 @@ public final class BasicCrafter {
             case "hoe", "wood_hoe" -> "wooden_hoe";
             case "table", "workbench", "craftingtable" -> "crafting_table";
             case "torches" -> "torch";
-            case "white_bed" -> "bed";
+            case "white_bed", "beds" -> "bed";
+            case "chests" -> "chest";
+            case "furnaces" -> "furnace";
+            case "saplings" -> "sapling";
             default -> clean;
         };
     }

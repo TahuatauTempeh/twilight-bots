@@ -178,6 +178,17 @@ public final class CompanionGatherGoal extends Goal {
         }
 
         stuckTicks++;
+        // If target is directly overhead (e.g., tall birch/oak tree top) and out of reach,
+        // pillar up quickly instead of waiting passively under the trunk!
+        double horizDistSq = Math.pow(companion.getX() - targetCenter.x, 2)
+                + Math.pow(companion.getZ() - targetCenter.z, 2);
+        if (horizDistSq <= 6.25 && currentTarget.getY() >= companion.blockPosition().getY() + 3 && stuckTicks >= 10) {
+            if (MovementAssist.tryPillarUp(level, companion)) {
+                stuckTicks = 0;
+                return;
+            }
+        }
+
         if (stuckTicks % STUCK_CHECK_TICKS == 0) {
             Vec3 nowPos = companion.position();
             if (MovementAssist.isStuck(lastCheckPos, nowPos)) {
@@ -275,7 +286,7 @@ public final class CompanionGatherGoal extends Goal {
 
     private void handleStuckWhileGathering(ServerLevel level, BlockPos target) {
         BlockPos feet = companion.blockPosition();
-        if (target.getY() > feet.getY() + 3) {
+        if (target.getY() >= feet.getY() + 3) {
             if (MovementAssist.tryPillarUp(level, companion)) {
                 stuckTicks = 0;
                 return;

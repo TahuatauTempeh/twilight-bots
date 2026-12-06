@@ -1,7 +1,10 @@
 package com.twilight.bots.game;
 
+import com.twilight.bots.companion.CompanionInventory;
+import com.twilight.bots.companion.survival.BasicCrafter;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.GatherHint;
+import com.twilight.bots.companion.survival.MovementAssist;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -83,9 +86,43 @@ class NaturalChatCommandParserTest {
         var place = NaturalChatCommandParser.parse("tahucchi place a crafting table", "TahuAtauTempeh");
         assertTrue(place.isPresent());
         assertEquals("place", place.get().action());
-        assertEquals("crafting_table", place.get().arg());
+        assertEquals("crafting_table 1", place.get().arg());
 
         var filler = NaturalChatCommandParser.parse("tahucchi chop it down", "TahuAtauTempeh");
         assertTrue(filler.isEmpty());
+    }
+
+    @Test
+    void parsesRealSessionPlaceGiveAndPillarCommands() {
+        var placeLogs = NaturalChatCommandParser.parse("tahucchi, can you place the logs on the floor?", "TahuAtauTempeh");
+        assertTrue(placeLogs.isPresent());
+        assertEquals("place", placeLogs.get().action());
+        assertEquals("log 6", placeLogs.get().arg());
+
+        var placeThree = NaturalChatCommandParser.parse("tahucchi place 3 logs", "TahuAtauTempeh");
+        assertTrue(placeThree.isPresent());
+        assertEquals("place", placeThree.get().action());
+        assertEquals("log 3", placeThree.get().arg());
+
+        var giveOneLog = NaturalChatCommandParser.parse("tahucchi, give me 1 log", "TahuAtauTempeh");
+        assertTrue(giveOneLog.isPresent());
+        assertEquals("drop", giveOneLog.get().action());
+        assertEquals("log 1", giveOneLog.get().arg());
+
+        var giveAllLogs = NaturalChatCommandParser.parse("tahucchi, give me all your logs", "TahuAtauTempeh");
+        assertTrue(giveAllLogs.isPresent());
+        assertEquals("drop", giveAllLogs.get().action());
+        assertEquals("logs 64", giveAllLogs.get().arg());
+
+        var pillarAndChop = NaturalChatCommandParser.parse(
+                "place some blocks under you and try to chop the tree", "TahuAtauTempeh"
+        );
+        assertTrue(pillarAndChop.isPresent());
+        assertEquals("pillar_and_chop", pillarAndChop.get().action());
+
+        assertTrue(MovementAssist.isPillarCandidateId("birch_log"));
+        assertTrue(BasicCrafter.matchesBlockItemId("birch_log", BasicCrafter.normalizeCraftTarget("logs")));
+        assertTrue(CompanionInventory.matchesItemId("birch_log", "minecraft:birch_log", "logs"));
+        assertTrue(CompanionInventory.matchesItemId("birch_log", "minecraft:birch_log", "log"));
     }
 }

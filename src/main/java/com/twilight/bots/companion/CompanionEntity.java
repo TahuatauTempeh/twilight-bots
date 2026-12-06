@@ -14,6 +14,7 @@ import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -28,6 +29,7 @@ import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
@@ -386,12 +388,61 @@ public class CompanionEntity extends PathfinderMob {
     }
 
     public int dropItems(ServerLevel level, String query, int maxCount) {
+        return dropItemsToward(level, query, maxCount, null);
+    }
+
+    /**
+     * Drops matching items from the backpack (or main hand if needed), tosses them gently toward
+     * {@code targetPos} (e.g., the requesting player), and pauses auto-pickup for 5 seconds
+     * so the companion does not immediately vacuum back what they just dropped.
+     */
+    public int dropItemsToward(ServerLevel level, String query, int maxCount, Vec3 targetPos) {
         List<ItemStack> toDrop = backpack.removeMatching(query, maxCount);
+        if (toDrop.isEmpty()) {
+            ItemStack main = this.getItemBySlot(EquipmentSlot.MAINHAND);
+            if (!main.isEmpty() && CompanionInventory.matchesItemId(
+                    CompanionInventory.getItemId(main), "", query
+            )) {
+                int take = maxCount <= 0 ? main.getCount() : Math.min(main.getCount(), maxCount);
+                toDrop.add(main.split(take));
+                if (main.isEmpty()) {
+                    this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+                }
+            }
+        }
+        if (toDrop.isEmpty()) {
+            return 0;
+        }
+
+        // Pause auto-pickup for 5 seconds (100 ticks) so she never vacuums her own drop back up!
+        this.pickupCooldownTicks = 100;
+
+        Vec3 throwDir;
+        if (targetPos != null) {
+            Vec3 delta = targetPos.subtract(this.position());
+            Vec3 horiz = new Vec3(delta.x, 0.0, delta.z);
+            throwDir = horiz.lengthSqr() > 0.01 ? horiz.normalize() : this.getLookAngle();
+            this.getLookControl().setLookAt(targetPos.x, targetPos.y + 1.0, targetPos.z);
+        } else {
+            throwDir = this.getLookAngle();
+        }
+
         int droppedCount = 0;
         for (ItemStack stack : toDrop) {
-            this.spawnAtLocation(level, stack, 0.5F);
+            ItemEntity itemEntity = new ItemEntity(
+                    level,
+                    this.getX() + throwDir.x * 0.65,
+                    this.getY() + 1.1,
+                    this.getZ() + throwDir.z * 0.65,
+                    stack
+            );
+            itemEntity.setDeltaMovement(throwDir.x * 0.25, 0.16, throwDir.z * 0.25);
+            itemEntity.setPickUpDelay(10);
+            level.addFreshEntity(itemEntity);
             droppedCount += stack.getCount();
         }
+        this.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
+        this.notifyStatusChanged();
         return droppedCount;
     }
 

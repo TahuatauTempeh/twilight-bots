@@ -3,6 +3,7 @@ package com.twilight.bots.companion;
 import com.twilight.bots.companion.survival.BasicCrafter;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.LiveRecipeResolver;
+import com.twilight.bots.companion.survival.MovementAssist;
 import com.twilight.bots.config.BotProfile;
 import com.twilight.bots.config.TwilightConfig;
 import net.minecraft.core.BlockPos;
@@ -484,16 +485,46 @@ public final class CompanionManager {
                 if (arg.isBlank()) {
                     return ActionResult.failure("missing_block_name");
                 }
-                BlockPos placed = BasicCrafter.placeBlockNearSelf(level, companion, arg);
-                if (placed == null) {
+                MineRequest placeReq = parsePlaceArg(arg);
+                List<BlockPos> placed = BasicCrafter.placeBlocksNearSelf(
+                        level, companion, placeReq.blockQuery(), placeReq.count()
+                );
+                if (placed.isEmpty()) {
                     return ActionResult.failure("cannot_place_block");
                 }
+                BlockPos first = placed.getFirst();
                 return ActionResult.success("placed", Map.of(
                         "bot_id", botId,
-                        "block", BasicCrafter.normalizeCraftTarget(arg),
-                        "x", placed.getX(),
-                        "y", placed.getY(),
-                        "z", placed.getZ()
+                        "block", BasicCrafter.normalizeCraftTarget(placeReq.blockQuery()),
+                        "count", placed.size(),
+                        "x", first.getX(),
+                        "y", first.getY(),
+                        "z", first.getZ()
+                ));
+            });
+            case "pillar", "build_up" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                if (!(companion.level() instanceof ServerLevel level)) {
+                    return ActionResult.failure("no_server_level");
+                }
+                int steps = 1;
+                if (!arg.isBlank() && isInteger(arg.trim())) {
+                    steps = Math.max(1, Math.min(4, Integer.parseInt(arg.trim())));
+                }
+                int built = 0;
+                for (int i = 0; i < steps; i++) {
+                    if (!MovementAssist.tryPillarUp(level, companion)) {
+                        break;
+                    }
+                    built++;
+                }
+                if (built <= 0) {
+                    return ActionResult.failure("cannot_pillar_up");
+                }
+                companion.notifyStatusChanged();
+                return ActionResult.success("pillared", Map.of(
+                        "bot_id", botId,
+                        "steps", built,
+                        "y", companion.blockPosition().getY()
                 ));
             });
             case "hunt" -> withCompanion(server, botId, ownerAuthorized, companion -> {
@@ -526,12 +557,17 @@ public final class CompanionManager {
                             "total_items", companion.getBackpack().getTotalItemCount()
                     ))
             );
-            case "drop" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+            case "drop", "give" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 if (!(companion.level() instanceof ServerLevel level)) {
                     return ActionResult.failure("no_server_level");
                 }
                 DropRequest drop = parseDropArg(arg);
-                int dropped = companion.dropItems(level, drop.itemQuery(), drop.count());
+                ServerPlayer owner = findPreferredPlayer(server, companion.getOwnerName());
+                Vec3 toward = owner != null ? owner.position() : null;
+                int dropped = companion.dropItemsToward(level, drop.itemQuery(), drop.count(), toward);
+                if (dropped <= 0) {
+                    return ActionResult.failure("no_matching_items_to_drop");
+                }
                 return ActionResult.success("dropped", Map.of(
                         "bot_id", botId,
                         "query", drop.itemQuery(),
@@ -593,12 +629,40 @@ public final class CompanionManager {
         int count = Integer.MAX_VALUE;
         if (parts.length >= 2) {
             try {
-                count = Math.max(1, Integer.parseInt(parts[1]));
+                // Support both "drop log 1" and "drop 1 log"
+                if (isInteger(parts[0]) && !isInteger(parts[1])) {
+                    count = Math.max(1, Integer.parseInt(parts[0]));
+                    query = parts[1];
+                } else {
+                    count = Math.max(1, Integer.parseInt(parts[1]));
+                }
             } catch (NumberFormatException ignored) {
                 count = Integer.MAX_VALUE;
             }
         }
         return new DropRequest(query, count);
+    }
+
+    public static MineRequest parsePlaceArg(String rawArg) {
+        if (rawArg == null || rawArg.isBlank()) {
+            return new MineRequest("", 1);
+        }
+        String[] parts = rawArg.trim().split("\\s+");
+        String block = parts[0];
+        int count = 1;
+        if (parts.length >= 2) {
+            try {
+                if (isInteger(parts[0]) && !isInteger(parts[1])) {
+                    count = Math.max(1, Math.min(16, Integer.parseInt(parts[0])));
+                    block = parts[1];
+                } else {
+                    count = Math.max(1, Math.min(16, Integer.parseInt(parts[1])));
+                }
+            } catch (NumberFormatException ignored) {
+                count = 1;
+            }
+        }
+        return new MineRequest(block, count);
     }
 
     public static MineRequest parseMineArg(String rawArg) {

@@ -95,8 +95,33 @@ public final class CompanionInventory {
     private static boolean matchesQuery(ItemStack stack, String normalizedQuery) {
         String id = getItemId(stack).toLowerCase();
         String fullId = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase();
-        return id.equals(normalizedQuery)
-                || fullId.equals(normalizedQuery)
-                || id.contains(normalizedQuery);
+        return matchesItemId(id, fullId, normalizedQuery);
+    }
+
+    public static boolean matchesItemId(String id, String fullId, String rawQuery) {
+        if (id == null || id.isBlank() || rawQuery == null || rawQuery.isBlank()) {
+            return false;
+        }
+        String q = rawQuery.trim().toLowerCase().replace(' ', '_');
+        if ("all".equals(q) || "everything".equals(q) || "items".equals(q) || "blocks".equals(q) || "block".equals(q)) {
+            return true;
+        }
+        if ("log".equals(q) || "logs".equals(q) || "wood".equals(q) || "woods".equals(q)) {
+            return id.endsWith("_log") || id.endsWith("_stem");
+        }
+        if ("plank".equals(q) || "planks".equals(q)) {
+            return id.endsWith("_planks");
+        }
+        if ("cobble".equals(q) || "cobbles".equals(q) || "cobblestones".equals(q)) {
+            return "cobblestone".equals(id) || "cobbled_deepslate".equals(id);
+        }
+        if (id.equals(q) || (fullId != null && fullId.equals(q)) || id.contains(q)) {
+            return true;
+        }
+        if (q.endsWith("s") && q.length() > 3) {
+            String singular = q.substring(0, q.length() - 1);
+            return id.equals(singular) || id.contains(singular);
+        }
+        return false;
     }
 }
