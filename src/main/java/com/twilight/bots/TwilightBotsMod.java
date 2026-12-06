@@ -1,11 +1,15 @@
 package com.twilight.bots;
 
-import com.twilight.bots.bridge.BridgeCommand;
 import com.twilight.bots.bridge.BridgeEvent;
 import com.twilight.bots.bridge.BridgeEventType;
 import com.twilight.bots.bridge.BridgeManager;
+import com.twilight.bots.bridge.LocalHttpTransport;
+import com.twilight.bots.bridge.SupabaseRelayTransport;
 import com.twilight.bots.config.ConfigManager;
 import com.twilight.bots.config.TwilightConfig;
+import com.twilight.bots.game.CommandRouter;
+import com.twilight.bots.game.MinecraftEventBridge;
+import com.twilight.bots.game.ServerStatusSnapshot;
 import com.twilight.bots.world.HostType;
 import com.twilight.bots.world.WorldContext;
 import com.twilight.bots.world.WorldContextManager;
@@ -28,18 +32,26 @@ public final class TwilightBotsMod implements ModInitializer {
     public static final String MOD_ID = "twilight-bots";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
-    private static final int HOST_CHECK_INTERVAL_TICKS = 40;
+    private static final int PERIODIC_CHECK_INTERVAL_TICKS = 40;
 
     private final WorldContextManager worldContextManager = new WorldContextManager();
     private final BridgeManager bridgeManager = new BridgeManager();
+    private final ServerStatusSnapshot statusSnapshot = new ServerStatusSnapshot();
+    private final MinecraftEventBridge eventBridge = new MinecraftEventBridge(bridgeManager);
 
     private TwilightConfig config;
+    private CommandRouter commandRouter;
     private int tickCounter = 0;
 
     @Override
     public void onInitialize() {
         ConfigManager configManager = new ConfigManager(FabricLoader.getInstance().getConfigDir());
         this.config = configManager.loadOrCreate();
+        this.commandRouter = new CommandRouter(config, bridgeManager, statusSnapshot);
+
+        bridgeManager.registerTransport(new LocalHttpTransport(config, bridgeManager, statusSnapshot::getSnapshot));
+        bridgeManager.registerTransport(new SupabaseRelayTransport(config.getSupabaseBridge()));
+        eventBridge.registerHooks();
 
         LOGGER.info("Initialized {} (bots enabled={}, localBridge={}, supabaseBridge={})",
                 MOD_ID,
@@ -54,14 +66,17 @@ public final class TwilightBotsMod implements ModInitializer {
 
     private void onServerStarted(MinecraftServer server) {
         this.tickCounter = 0;
+        eventBridge.resetWorldState();
+        statusSnapshot.updateFromServer(server);
+
         WorldContext worldContext = worldContextManager.resolveForServer(server);
         bridgeManager.start(worldContext);
         bridgeManager.publishEvent(BridgeEvent.broadcast(
                 BridgeEventType.WORLD_STARTED,
                 worldContext,
                 Map.of(
-                        "worldName", worldContext.worldName(),
-                        "hostType", worldContext.hostType().getWireName(),
+                        "world_name", worldContext.worldName(),
+                        "host_type", worldContext.hostType().getWireName(),
                         "hardcore", worldContext.hardcore()
                 )
         ));
@@ -72,12 +87,14 @@ public final class TwilightBotsMod implements ModInitializer {
             return;
         }
 
-        bridgeManager.processPendingCommands(command -> handleCommand(server, command));
+        bridgeManager.processPendingCommands(command -> commandRouter.handle(server, command));
 
         tickCounter++;
-        if (tickCounter >= HOST_CHECK_INTERVAL_TICKS) {
+        if (tickCounter >= PERIODIC_CHECK_INTERVAL_TICKS) {
             tickCounter = 0;
+            statusSnapshot.updateFromServer(server);
             checkHostModeChange(server);
+            eventBridge.pollEnvironmentTransitions(server);
         }
     }
 
@@ -95,18 +112,13 @@ public final class TwilightBotsMod implements ModInitializer {
                     BridgeEventType.HOST_MODE_CHANGED,
                     updated,
                     Map.of(
-                            "previousHostType", previous.getWireName(),
-                            "hostType", detected.getWireName()
+                            "previous_host_type", previous.getWireName(),
+                            "host_type", detected.getWireName()
                     )
             ));
             LOGGER.info("World '{}' host mode changed: {} -> {}",
                     updated.worldName(), previous.getWireName(), detected.getWireName());
         }
-    }
-
-    private void handleCommand(MinecraftServer server, BridgeCommand command) {
-        LOGGER.info("Received bridge command '{}' for bot '{}' via '{}' (arg='{}')",
-                command.action(), command.botId(), command.sourceTransport(), command.arg());
     }
 
     private void onServerStopping(MinecraftServer server) {
@@ -115,10 +127,12 @@ public final class TwilightBotsMod implements ModInitializer {
             bridgeManager.publishEvent(BridgeEvent.broadcast(
                     BridgeEventType.WORLD_STOPPING,
                     worldContext,
-                    Map.of("worldName", worldContext.worldName())
+                    Map.of("world_name", worldContext.worldName())
             ));
         }
         bridgeManager.stop();
+        statusSnapshot.clear();
+        eventBridge.resetWorldState();
         LOGGER.info("{} stopped cleanly.", MOD_ID);
     }
 
