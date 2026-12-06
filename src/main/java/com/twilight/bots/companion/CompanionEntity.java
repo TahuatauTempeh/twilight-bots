@@ -1,0 +1,262 @@
+package com.twilight.bots.companion;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
+import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.PathfinderMob;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
+import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * In-world humanoid AI companion entity for Twilight Bots (Tahucchi, Waguri, Madoka, etc.).
+ * Runs native Minecraft pathfinding, item pickup, held equipment, and custom skins cleanly
+ * across Singleplayer, LAN, and Dedicated Servers.
+ */
+public class CompanionEntity extends PathfinderMob {
+    public static final int MAX_HUNGER = 20;
+
+    private static final EntityDataAccessor<String> DATA_BOT_ID =
+            SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.STRING);
+    private static final EntityDataAccessor<Boolean> DATA_SITTING =
+            SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.BOOLEAN);
+    private static final EntityDataAccessor<String> DATA_MODE =
+            SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.STRING);
+
+    private final CompanionInventory backpack = new CompanionInventory();
+
+    private String ownerName = "";
+    private String targetPlayerName = "";
+    private String lookTargetName = "";
+    private BlockPos homePos;
+    private int hunger = MAX_HUNGER;
+    private int pickupCooldownTicks = 0;
+
+    public CompanionEntity(EntityType<? extends PathfinderMob> entityType, Level level) {
+        super(entityType, level);
+        this.setPersistenceRequired();
+        this.setCanPickUpLoot(false);
+    }
+
+    public static AttributeSupplier.Builder createCompanionAttributes() {
+        return createMobAttributes()
+                .add(Attributes.MAX_HEALTH, 20.0)
+                .add(Attributes.MOVEMENT_SPEED, 0.30)
+                .add(Attributes.ATTACK_DAMAGE, 3.0)
+                .add(Attributes.FOLLOW_RANGE, 32.0);
+    }
+
+    @Override
+    protected void defineSynchedData(SynchedEntityData.Builder builder) {
+        super.defineSynchedData(builder);
+        builder.define(DATA_BOT_ID, "companion");
+        builder.define(DATA_SITTING, false);
+        builder.define(DATA_MODE, CompanionMode.IDLE.getWireName());
+    }
+
+    @Override
+    protected void registerGoals() {
+        this.goalSelector.addGoal(0, new FloatGoal(this));
+        this.goalSelector.addGoal(1, new CompanionActionGoal(this));
+        this.goalSelector.addGoal(2, new LookAtPlayerGoal(this, Player.class, 8.0F));
+        this.goalSelector.addGoal(3, new RandomLookAroundGoal(this));
+    }
+
+    @Override
+    public void aiStep() {
+        super.aiStep();
+        if (!this.level().isClientSide() && this.isAlive()) {
+            if (pickupCooldownTicks > 0) {
+                pickupCooldownTicks--;
+            } else {
+                pickupNearbyItems();
+                pickupCooldownTicks = 10;
+            }
+        }
+    }
+
+    private void pickupNearbyItems() {
+        List<ItemEntity> nearby = this.level().getEntitiesOfClass(
+                ItemEntity.class,
+                this.getBoundingBox().inflate(1.5, 0.75, 1.5),
+                item -> item.isAlive() && !item.hasPickUpDelay() && !item.getItem().isEmpty()
+        );
+        for (ItemEntity itemEntity : nearby) {
+            ItemStack remainder = backpack.addItem(itemEntity.getItem());
+            if (remainder.isEmpty()) {
+                itemEntity.discard();
+            } else if (remainder.getCount() != itemEntity.getItem().getCount()) {
+                itemEntity.setItem(remainder);
+            }
+        }
+    }
+
+    public void configureIdentity(String botId, String displayName, String ownerName) {
+        String normalizedId = (botId == null || botId.isBlank()) ? "companion" : botId.trim().toLowerCase();
+        this.entityData.set(DATA_BOT_ID, normalizedId);
+        this.ownerName = ownerName == null ? "" : ownerName.trim();
+        this.homePos = this.blockPosition();
+
+        String safeName = (displayName == null || displayName.isBlank()) ? normalizedId : displayName.trim();
+        this.setCustomName(Component.literal(safeName));
+        this.setCustomNameVisible(true);
+    }
+
+    public String getBotId() {
+        return this.entityData.get(DATA_BOT_ID);
+    }
+
+    public String getOwnerName() {
+        return ownerName;
+    }
+
+    public String getTargetPlayerName() {
+        return targetPlayerName;
+    }
+
+    public void setTargetPlayerName(String targetPlayerName) {
+        this.targetPlayerName = targetPlayerName == null ? "" : targetPlayerName.trim();
+    }
+
+    public String getLookTargetName() {
+        return lookTargetName;
+    }
+
+    public void setLookTargetName(String lookTargetName) {
+        this.lookTargetName = lookTargetName == null ? "" : lookTargetName.trim();
+    }
+
+    public BlockPos getHomePos() {
+        return homePos != null ? homePos : this.blockPosition();
+    }
+
+    public void setHomePos(BlockPos homePos) {
+        this.homePos = homePos;
+    }
+
+    public CompanionMode getMode() {
+        return CompanionMode.fromWireName(this.entityData.get(DATA_MODE));
+    }
+
+    public void setMode(CompanionMode mode) {
+        CompanionMode safeMode = mode == null ? CompanionMode.IDLE : mode;
+        this.entityData.set(DATA_MODE, safeMode.getWireName());
+        setSitting(safeMode == CompanionMode.SIT);
+    }
+
+    public boolean isSitting() {
+        return this.entityData.get(DATA_SITTING);
+    }
+
+    public void setSitting(boolean sitting) {
+        this.entityData.set(DATA_SITTING, sitting);
+        this.setPose(sitting ? Pose.CROUCHING : Pose.STANDING);
+        if (sitting) {
+            this.getNavigation().stop();
+        }
+    }
+
+    public int getHunger() {
+        return hunger;
+    }
+
+    public void setHunger(int hunger) {
+        this.hunger = Math.max(0, Math.min(MAX_HUNGER, hunger));
+    }
+
+    public CompanionInventory getBackpack() {
+        return backpack;
+    }
+
+    public void triggerJump() {
+        if (!isSitting() && this.onGround()) {
+            this.jumpFromGround();
+        }
+    }
+
+    public int dropItems(ServerLevel level, String query, int maxCount) {
+        List<ItemStack> toDrop = backpack.removeMatching(query, maxCount);
+        int droppedCount = 0;
+        for (ItemStack stack : toDrop) {
+            this.spawnAtLocation(level, stack, 0.5F);
+            droppedCount += stack.getCount();
+        }
+        return droppedCount;
+    }
+
+    public void unequipArmorToBackpack() {
+        for (EquipmentSlot slot : new EquipmentSlot[]{
+                EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.OFFHAND
+        }) {
+            ItemStack equipped = this.getItemBySlot(slot);
+            if (!equipped.isEmpty()) {
+                ItemStack remainder = backpack.addItem(equipped);
+                if (remainder.isEmpty()) {
+                    this.setItemSlot(slot, ItemStack.EMPTY);
+                }
+            }
+        }
+    }
+
+    public Map<String, Object> toStatusMap() {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("bot_id", getBotId());
+        map.put("display_name", getCustomName() != null ? getCustomName().getString() : getBotId());
+        map.put("owner", ownerName);
+        map.put("mode", getMode().getWireName());
+        map.put("sitting", isSitting());
+        map.put("health", Math.round(getHealth() * 10.0) / 10.0);
+        map.put("max_health", Math.round(getMaxHealth() * 10.0) / 10.0);
+        map.put("hunger", hunger);
+        map.put("x", Math.round(getX() * 10.0) / 10.0);
+        map.put("y", Math.round(getY() * 10.0) / 10.0);
+        map.put("z", Math.round(getZ() * 10.0) / 10.0);
+        map.put("mainhand", CompanionInventory.getItemId(getItemBySlot(EquipmentSlot.MAINHAND)));
+        map.put("inventory", backpack.summarize());
+        return map;
+    }
+
+    @Override
+    protected void addAdditionalSaveData(ValueOutput output) {
+        super.addAdditionalSaveData(output);
+        output.putString("TwilightBotId", getBotId());
+        output.putString("TwilightOwner", ownerName);
+        output.putString("TwilightMode", getMode().getWireName());
+        output.putBoolean("TwilightSitting", isSitting());
+        output.putInt("TwilightHunger", hunger);
+    }
+
+    @Override
+    protected void readAdditionalSaveData(ValueInput input) {
+        super.readAdditionalSaveData(input);
+        String loadedBotId = input.getStringOr("TwilightBotId", "companion");
+        this.entityData.set(DATA_BOT_ID, loadedBotId);
+        this.ownerName = input.getStringOr("TwilightOwner", "");
+        this.setMode(CompanionMode.fromWireName(input.getStringOr("TwilightMode", "idle")));
+        this.setSitting(input.getBooleanOr("TwilightSitting", false));
+        this.setHunger(input.getIntOr("TwilightHunger", MAX_HUNGER));
+    }
+
+    @Override
+    public boolean removeWhenFarAway(double distanceToClosestPlayer) {
+        return false;
+    }
+}

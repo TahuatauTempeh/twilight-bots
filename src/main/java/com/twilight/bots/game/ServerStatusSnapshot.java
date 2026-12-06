@@ -1,8 +1,8 @@
 package com.twilight.bots.game;
 
+import com.twilight.bots.companion.CompanionManager;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -10,13 +10,13 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Thread-safe snapshot of live Minecraft server state updated periodically on the server thread
- * so background HTTP/Supabase transports never touch MinecraftServer state off-thread.
+ * Thread-safe snapshot of live Minecraft server and companion state updated periodically
+ * on the server thread so background HTTP/Supabase transports never touch MinecraftServer off-thread.
  */
 public final class ServerStatusSnapshot {
     private final AtomicReference<Map<String, Object>> latest = new AtomicReference<>(Map.of());
 
-    public void updateFromServer(MinecraftServer server) {
+    public void updateFromServer(MinecraftServer server, CompanionManager companionManager) {
         if (server == null) {
             return;
         }
@@ -32,6 +32,9 @@ public final class ServerStatusSnapshot {
         if (overworld != null) {
             snapshot.put("is_dark_outside", overworld.isDarkOutside());
             snapshot.put("overworld_time", overworld.getOverworldClockTime());
+        }
+        if (companionManager != null) {
+            snapshot.put("companions", companionManager.buildAllStatuses());
         }
         snapshot.put("updated_at_ms", System.currentTimeMillis());
         latest.set(Map.copyOf(snapshot));
