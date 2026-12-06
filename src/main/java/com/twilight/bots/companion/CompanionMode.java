@@ -10,7 +10,11 @@ public enum CompanionMode {
     COME("come"),
     STAY("stay"),
     SIT("sit"),
-    GUARD("guard");
+    GUARD("guard"),
+    ATTACK("attack"),
+    MINE("mine"),
+    SLEEP("sleep"),
+    RECOVER("recover");
 
     private final String wireName;
 

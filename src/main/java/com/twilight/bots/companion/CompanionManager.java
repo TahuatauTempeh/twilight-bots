@@ -18,16 +18,19 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * Manages active in-world CompanionEntity instances keyed by bot_id (Tahucchi, Waguri, Madoka, etc.)
- * and executes all Stage 2 movement, pose, and inventory actions safely on the server thread.
+ * and executes all Stage 2 & Stage 3 movement, pose, inventory, combat, and survival actions.
  */
 public final class CompanionManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(CompanionManager.class);
 
     private final Map<String, CompanionEntity> activeCompanions = new ConcurrentHashMap<>();
+    private final Map<String, BlockPos> lastDeathPositions = new ConcurrentHashMap<>();
     private volatile TwilightConfig config;
+    private volatile Consumer<CompanionEntity> lowHealthListener;
 
     public CompanionManager(TwilightConfig config) {
         this.config = Objects.requireNonNull(config, "config must not be null");
@@ -35,6 +38,13 @@ public final class CompanionManager {
 
     public void setConfig(TwilightConfig config) {
         this.config = Objects.requireNonNull(config, "config must not be null");
+    }
+
+    public void setLowHealthListener(Consumer<CompanionEntity> lowHealthListener) {
+        this.lowHealthListener = lowHealthListener;
+        for (CompanionEntity entity : activeCompanions.values()) {
+            entity.setLowHealthListener(lowHealthListener);
+        }
     }
 
     public Optional<CompanionEntity> getCompanion(String rawBotId) {
@@ -98,6 +108,16 @@ public final class CompanionManager {
         companion.setPos(spawnPos.x, spawnPos.y, spawnPos.z);
         companion.configureIdentity(profile.getBotId(), profile.getDisplayName(), profile.getOwner());
         companion.setMode(CompanionMode.ROAM);
+        companion.setLowHealthListener(lowHealthListener);
+        companion.setDeathListener((dead, pos) -> {
+            lastDeathPositions.put(dead.getBotId(), pos);
+            activeCompanions.remove(dead.getBotId());
+        });
+
+        BlockPos previousDeath = lastDeathPositions.get(botId);
+        if (previousDeath != null) {
+            companion.setLastDeathPos(previousDeath);
+        }
 
         if (!targetLevel.addFreshEntity(companion)) {
             LOGGER.warn("Failed to add CompanionEntity '{}' to world.", botId);
@@ -167,6 +187,17 @@ public final class CompanionManager {
                 companion.setMode(CompanionMode.FOLLOW);
                 return ActionResult.success("following", companion.toStatusMap());
             });
+            case "guard" -> withCompanion(server, botId, companion -> {
+                companion.setTargetPlayerName(arg);
+                companion.setAttackTargetFilter("");
+                companion.setMode(CompanionMode.GUARD);
+                return ActionResult.success("guarding", companion.toStatusMap());
+            });
+            case "attack", "fight" -> withCompanion(server, botId, companion -> {
+                companion.setAttackTargetFilter(arg);
+                companion.setMode(CompanionMode.ATTACK);
+                return ActionResult.success("attacking", companion.toStatusMap());
+            });
             case "come", "here" -> withCompanion(server, botId, companion -> {
                 companion.setTargetPlayerName(arg);
                 companion.setMode(CompanionMode.COME);
@@ -180,9 +211,16 @@ public final class CompanionManager {
                 companion.setMode(CompanionMode.SIT);
                 return ActionResult.success("sitting", companion.toStatusMap());
             });
-            case "stand" -> withCompanion(server, botId, companion -> {
+            case "stand", "wake" -> withCompanion(server, botId, companion -> {
+                if (companion.isSleeping()) {
+                    companion.stopSleeping();
+                }
                 companion.setMode(CompanionMode.STAY);
-                return ActionResult.success("standing", companion.toStatusMap());
+                return ActionResult.success("awake", companion.toStatusMap());
+            });
+            case "sleep" -> withCompanion(server, botId, companion -> {
+                companion.setMode(CompanionMode.SLEEP);
+                return ActionResult.success("seeking_bed", companion.toStatusMap());
             });
             case "look_at", "look" -> withCompanion(server, botId, companion -> {
                 companion.setLookTargetName(arg);
@@ -191,6 +229,53 @@ public final class CompanionManager {
             case "jump" -> withCompanion(server, botId, companion -> {
                 companion.triggerJump();
                 return ActionResult.success("jumped", companion.toStatusMap());
+            });
+            case "eat", "feed" -> withCompanion(server, botId, companion -> {
+                boolean ate = companion.eatFromBackpack();
+                return ActionResult.success(ate ? "ate_food" : "no_food_in_backpack", companion.toStatusMap());
+            });
+            case "armor", "equip" -> withCompanion(server, botId, companion -> {
+                int equipped = companion.equipBestGear();
+                return ActionResult.success("equipped_gear", Map.of(
+                        "bot_id", botId,
+                        "equipped_slots", equipped,
+                        "status", companion.toStatusMap()
+                ));
+            });
+            case "unarmor" -> withCompanion(server, botId, companion -> {
+                companion.unequipArmorToBackpack();
+                return ActionResult.success("unarmored", companion.toStatusMap());
+            });
+            case "mine", "gather" -> withCompanion(server, botId, companion -> {
+                MineRequest mineReq = parseMineArg(arg);
+                if (mineReq.blockQuery().isEmpty()) {
+                    return ActionResult.failure("missing_block_name");
+                }
+                companion.startGatherTask(mineReq.blockQuery(), mineReq.count());
+                return ActionResult.success("mining", Map.of(
+                        "bot_id", botId,
+                        "block", mineReq.blockQuery(),
+                        "count", mineReq.count()
+                ));
+            });
+            case "recover" -> withCompanion(server, botId, companion -> {
+                BlockPos deathPos = companion.getLastDeathPos();
+                if (deathPos == null) {
+                    deathPos = lastDeathPositions.get(botId);
+                    if (deathPos != null) {
+                        companion.setLastDeathPos(deathPos);
+                    }
+                }
+                if (deathPos == null) {
+                    return ActionResult.failure("no_recorded_death_location");
+                }
+                companion.setMode(CompanionMode.RECOVER);
+                return ActionResult.success("recovering_items", Map.of(
+                        "bot_id", botId,
+                        "x", deathPos.getX(),
+                        "y", deathPos.getY(),
+                        "z", deathPos.getZ()
+                ));
             });
             case "inventory", "inv" -> withCompanion(server, botId, companion ->
                     ActionResult.success("inventory", Map.of(
@@ -210,10 +295,6 @@ public final class CompanionManager {
                         "query", drop.itemQuery(),
                         "dropped_count", dropped
                 ));
-            });
-            case "unarmor" -> withCompanion(server, botId, companion -> {
-                companion.unequipArmorToBackpack();
-                return ActionResult.success("unarmored", companion.toStatusMap());
             });
             default -> ActionResult.unhandled();
         };
@@ -251,6 +332,9 @@ public final class CompanionManager {
     public record DropRequest(String itemQuery, int count) {
     }
 
+    public record MineRequest(String blockQuery, int count) {
+    }
+
     public static DropRequest parseDropArg(String rawArg) {
         if (rawArg == null || rawArg.isBlank()) {
             return new DropRequest("all", Integer.MAX_VALUE);
@@ -266,5 +350,37 @@ public final class CompanionManager {
             }
         }
         return new DropRequest(query, count);
+    }
+
+    public static MineRequest parseMineArg(String rawArg) {
+        if (rawArg == null || rawArg.isBlank()) {
+            return new MineRequest("", 0);
+        }
+        String[] parts = rawArg.trim().split("\\s+");
+        String block = parts[0];
+        int count = 4;
+        if (parts.length >= 2) {
+            try {
+                // Support both "mine oak_log 8" and "mine 8 oak_log"
+                if (isInteger(parts[0]) && !isInteger(parts[1])) {
+                    count = Math.max(1, Math.min(64, Integer.parseInt(parts[0])));
+                    block = parts[1];
+                } else {
+                    count = Math.max(1, Math.min(64, Integer.parseInt(parts[1])));
+                }
+            } catch (NumberFormatException ignored) {
+                count = 4;
+            }
+        }
+        return new MineRequest(block, count);
+    }
+
+    private static boolean isInteger(String value) {
+        try {
+            Integer.parseInt(value);
+            return true;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 }

@@ -55,6 +55,17 @@ public final class TwilightBotsMod implements ModInitializer {
         ConfigManager configManager = new ConfigManager(FabricLoader.getInstance().getConfigDir());
         this.config = configManager.loadOrCreate();
         this.companionManager = new CompanionManager(config);
+        this.companionManager.setLowHealthListener(companion -> {
+            WorldContext world = bridgeManager.getActiveWorld();
+            if (world != null) {
+                bridgeManager.publishEvent(BridgeEvent.forBot(
+                        BridgeEventType.LOW_HEALTH,
+                        world,
+                        companion.getBotId(),
+                        companion.toStatusMap()
+                ));
+            }
+        });
         this.commandRouter = new CommandRouter(config, bridgeManager, statusSnapshot, companionManager);
 
         bridgeManager.registerTransport(new LocalHttpTransport(config, bridgeManager, statusSnapshot::getSnapshot));
