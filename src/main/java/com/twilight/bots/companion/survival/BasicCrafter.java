@@ -161,6 +161,26 @@ public final class BasicCrafter {
                 companion.getBackpack().addItem(new ItemStack(Items.FURNACE, 1));
                 yield 1;
             }
+            case "chest" -> {
+                if (!ensurePlanks(companion, 8)) yield 0;
+                if (!consumeAnyMatching(companion, "_planks", 8)) yield 0;
+                companion.getBackpack().addItem(new ItemStack(Items.CHEST, 1));
+                yield 1;
+            }
+            case "shield" -> {
+                if (countMatching(companion, "iron_ingot") < 1 || !ensurePlanks(companion, 6)) yield 0;
+                if (!consumeAnyMatching(companion, "_planks", 6)) yield 0;
+                if (!consumeAnyMatching(companion, "iron_ingot", 1)) yield 0;
+                companion.getBackpack().addItem(new ItemStack(Items.SHIELD, 1));
+                yield 1;
+            }
+            case "bed", "white_bed" -> {
+                if (countMatching(companion, "_wool") < 3 || !ensurePlanks(companion, 3)) yield 0;
+                if (!consumeAnyMatching(companion, "_wool", 3)) yield 0;
+                if (!consumeAnyMatching(companion, "_planks", 3)) yield 0;
+                companion.getBackpack().addItem(new ItemStack(Items.BED.asList().getFirst(), 1));
+                yield 1;
+            }
             case "torch", "torches" -> {
                 boolean hasFuel = countMatching(companion, "coal") >= 1 || countMatching(companion, "charcoal") >= 1;
                 if (!hasFuel || !ensureSticks(companion, 1)) yield 0;
@@ -172,14 +192,30 @@ public final class BasicCrafter {
             case "wooden_sword" -> craftWoodTool(companion, 2, 1, Items.WOODEN_SWORD);
             case "wooden_pickaxe" -> craftWoodTool(companion, 3, 2, Items.WOODEN_PICKAXE);
             case "wooden_axe" -> craftWoodTool(companion, 3, 2, Items.WOODEN_AXE);
+            case "wooden_shovel" -> craftWoodTool(companion, 1, 2, Items.WOODEN_SHOVEL);
+            case "wooden_hoe" -> craftWoodTool(companion, 2, 2, Items.WOODEN_HOE);
             case "stone_sword" -> craftMineralTool(companion, "cobblestone", 2, 1, Items.STONE_SWORD);
             case "stone_pickaxe" -> craftMineralTool(companion, "cobblestone", 3, 2, Items.STONE_PICKAXE);
             case "stone_axe" -> craftMineralTool(companion, "cobblestone", 3, 2, Items.STONE_AXE);
+            case "stone_shovel" -> craftMineralTool(companion, "cobblestone", 1, 2, Items.STONE_SHOVEL);
+            case "stone_hoe" -> craftMineralTool(companion, "cobblestone", 2, 2, Items.STONE_HOE);
             case "iron_sword" -> craftMineralTool(companion, "iron_ingot", 2, 1, Items.IRON_SWORD);
             case "iron_pickaxe" -> craftMineralTool(companion, "iron_ingot", 3, 2, Items.IRON_PICKAXE);
             case "iron_axe" -> craftMineralTool(companion, "iron_ingot", 3, 2, Items.IRON_AXE);
+            case "iron_shovel" -> craftMineralTool(companion, "iron_ingot", 1, 2, Items.IRON_SHOVEL);
+            case "iron_hoe" -> craftMineralTool(companion, "iron_ingot", 2, 2, Items.IRON_HOE);
+            case "iron_helmet" -> craftSimpleMineral(companion, "iron_ingot", 5, Items.IRON_HELMET);
+            case "iron_chestplate" -> craftSimpleMineral(companion, "iron_ingot", 8, Items.IRON_CHESTPLATE);
+            case "iron_leggings" -> craftSimpleMineral(companion, "iron_ingot", 7, Items.IRON_LEGGINGS);
+            case "iron_boots" -> craftSimpleMineral(companion, "iron_ingot", 4, Items.IRON_BOOTS);
             default -> 0;
         };
+    }
+
+    private static int craftSimpleMineral(CompanionEntity companion, String materialSuffix, int matNeeded, Item output) {
+        if (!consumeAnyMatching(companion, materialSuffix, matNeeded)) return 0;
+        companion.getBackpack().addItem(new ItemStack(output, 1));
+        return 1;
     }
 
     private static int craftWoodTool(CompanionEntity companion, int planksNeeded, int sticksNeeded, Item output) {
@@ -337,8 +373,11 @@ public final class BasicCrafter {
             case "sword", "wood_sword" -> "wooden_sword";
             case "pickaxe", "pick", "wood_pickaxe" -> "wooden_pickaxe";
             case "axe", "wood_axe" -> "wooden_axe";
+            case "shovel", "wood_shovel" -> "wooden_shovel";
+            case "hoe", "wood_hoe" -> "wooden_hoe";
             case "table", "workbench", "craftingtable" -> "crafting_table";
             case "torches" -> "torch";
+            case "white_bed" -> "bed";
             default -> clean;
         };
     }
