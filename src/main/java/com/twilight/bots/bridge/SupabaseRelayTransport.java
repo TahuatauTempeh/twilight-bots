@@ -246,11 +246,25 @@ public final class SupabaseRelayTransport implements BridgeTransport {
     }
 
     private HttpRequest.Builder baseRequestBuilder(String endpoint) {
-        return HttpRequest.newBuilder()
+        String key = config.getApiKey();
+        HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(endpoint))
                 .timeout(REQUEST_TIMEOUT)
-                .header("apikey", config.getApiKey())
-                .header("Authorization", "Bearer " + config.getApiKey());
+                .header("apikey", key);
+        // Only send Authorization: Bearer for legacy JWT keys (eyJ...);
+        // Supabase rejects modern sb_publishable_* keys if sent as Bearer JWTs.
+        if (isLegacyJwtKey(key)) {
+            builder.header("Authorization", "Bearer " + key);
+        }
+        return builder;
+    }
+
+    public static boolean isLegacyJwtKey(String apiKey) {
+        if (apiKey == null) {
+            return false;
+        }
+        String trimmed = apiKey.trim();
+        return trimmed.startsWith("eyJ") && trimmed.chars().filter(c -> c == '.').count() == 2;
     }
 
     String normalizedBaseUrl() {

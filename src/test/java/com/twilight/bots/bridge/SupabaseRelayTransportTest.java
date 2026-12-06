@@ -32,7 +32,9 @@ class SupabaseRelayTransportTest {
 
         HttpServer mockSupabase = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         mockSupabase.createContext("/rest/v1/mc_events", exchange -> {
-            assertEquals("test-api-key", exchange.getRequestHeaders().getFirst("apikey"));
+            assertEquals("sb_publishable_test_key", exchange.getRequestHeaders().getFirst("apikey"));
+            assertNull(exchange.getRequestHeaders().getFirst("Authorization"),
+                    "sb_publishable_* keys must not be sent in Authorization: Bearer header");
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             postedEvents.add(body);
             exchange.sendResponseHeaders(201, -1);
@@ -65,12 +67,15 @@ class SupabaseRelayTransportTest {
         int port = mockSupabase.getAddress().getPort();
         SupabaseBridgeConfig cfg = new SupabaseBridgeConfig(
                 true,
-                "http://127.0.0.1:" + port,
-                "test-api-key",
+                "http://127.0.0.1:" + port + "/rest/v1/",
+                "sb_publishable_test_key",
                 "mc_events",
                 "mc_commands",
                 500L
         );
+
+        assertFalse(SupabaseRelayTransport.isLegacyJwtKey("sb_publishable_test_key"));
+        assertTrue(SupabaseRelayTransport.isLegacyJwtKey("eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.sig"));
 
         SupabaseRelayTransport transport = new SupabaseRelayTransport(cfg);
         WorldContext world = new WorldContext("world-sb", "Twilight", HostType.SINGLEPLAYER, false, 1000L);
