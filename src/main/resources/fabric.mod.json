@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "twilight-bots",
+  "version": "${version}",
+  "name": "Twilight Bots",
+  "description": "Multi-bot AI companion bridge for Fabric supporting Singleplayer, LAN, and dedicated servers via Supabase and local HTTP.",
+  "authors": [
+    "Tahu"
+  ],
+  "contact": {
+    "sources": "https://github.com/TahuatauTempeh/twilight-bots"
+  },
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.twilight.bots.TwilightBotsMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
