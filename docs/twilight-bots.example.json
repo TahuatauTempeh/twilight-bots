@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "localBridge": {
+    "enabled": true,
+    "bindHost": "127.0.0.1",
+    "port": 3030,
+    "requireToken": false
+  },
+  "supabaseBridge": {
+    "enabled": false,
+    "url": "https://YOUR_PROJECT_ID.supabase.co",
+    "apiKey": "REPLACE_WITH_SCOPED_KEY_OR_USE_ENV_TWILIGHT_SUPABASE_KEY",
+    "eventsTable": "mc_events",
+    "commandsTable": "mc_commands",
+    "pollIntervalMs": 1500
+  },
+  "bots": [
+    {
+      "botId": "tahucchi",
+      "displayName": "Tahucchi",
+      "owner": "Tahu",
+      "skinUrl": "",
+      "token": "REPLACE_OR_USE_ENV_TWILIGHT_BOT_TOKEN_TAHUCCHI",
+      "enabled": true,
+      "autoJoin": true
+    },
+    {
+      "botId": "waguri",
+      "displayName": "Waguri",
+      "owner": "FriendUsername",
+      "skinUrl": "",
+      "token": "REPLACE_OR_USE_ENV_TWILIGHT_BOT_TOKEN_WAGURI",
+      "enabled": false,
+      "autoJoin": false
+    },
+    {
+      "botId": "madoka",
+      "displayName": "Madoka",
+      "owner": "FriendUsername",
+      "skinUrl": "",
+      "token": "REPLACE_OR_USE_ENV_TWILIGHT_BOT_TOKEN_MADOKA",
+      "enabled": false,
+      "autoJoin": false
+    }
+  ]
+}
