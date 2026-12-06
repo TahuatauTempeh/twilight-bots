@@ -33,6 +33,11 @@ class AutonomousBasicsTest {
         assertFalse(BasicCrafter.requiresCraftingTable("torch"));
         assertTrue(BasicCrafter.requiresCraftingTable("wooden_sword"));
         assertTrue(BasicCrafter.requiresCraftingTable("wooden_pickaxe"));
+        assertTrue(BasicCrafter.requiresCraftingTable("wooden_shovel"));
+        assertTrue(BasicCrafter.requiresCraftingTable("chest"));
+        assertTrue(BasicCrafter.requiresCraftingTable("shield"));
+        assertTrue(BasicCrafter.requiresCraftingTable("bed"));
+        assertTrue(BasicCrafter.requiresCraftingTable("iron_chestplate"));
         assertTrue(BasicCrafter.requiresCraftingTable("furnace"));
     }
 
