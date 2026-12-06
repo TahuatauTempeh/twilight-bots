@@ -3,6 +3,7 @@ package com.twilight.bots.companion.survival;
 import com.twilight.bots.companion.CompanionEntity;
 import com.twilight.bots.companion.CompanionMode;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.ai.goal.Goal;
@@ -13,8 +14,10 @@ import java.util.EnumSet;
 import java.util.Objects;
 
 /**
- * Realistic crafting goal: for 3x3 recipes, walks to an existing nearby Crafting Table
- * (or places a real Crafting Table block in the world first) before crafting the item.
+ * Realistic crafting goal backed by Minecraft's live RecipeManager:
+ * - Supports EVERY vanilla and modded Shaped/Shapeless recipe automatically!
+ * - 2x2 recipes craft in-hand; 3x3 recipes walk to an existing nearby Crafting Table
+ *   (or craft & physically place a real Crafting Table block in the world first).
  */
 public final class CompanionCraftGoal extends Goal {
     private static final int TABLE_SEARCH_RADIUS = 10;
@@ -59,9 +62,17 @@ public final class CompanionCraftGoal extends Goal {
             navCooldown--;
         }
 
-        // 2x2 hand recipes don't need a crafting table
-        if (!BasicCrafter.requiresCraftingTable(task.itemQuery())) {
-            BasicCrafter.craft(companion, task.itemQuery(), task.count(), false);
+        MinecraftServer server = level.getServer();
+        boolean needsTable = LiveRecipeResolver.requiresCraftingTable(server, companion, task.itemQuery());
+
+        // 2x2 hand recipes craft directly without needing a crafting table
+        if (!needsTable) {
+            LiveRecipeResolver.DynamicCraftOutcome outcome = LiveRecipeResolver.craftFromLiveRecipes(
+                    server, companion, task.itemQuery(), task.count(), false
+            );
+            if (outcome.ok()) {
+                EquipmentSelector.equipBestGear(companion);
+            }
             finishCraft();
             return;
         }
@@ -72,7 +83,6 @@ public final class CompanionCraftGoal extends Goal {
             if (tablePos == null) {
                 tablePos = BasicCrafter.ensureCraftingTablePlaced(level, companion);
                 if (tablePos == null) {
-                    // Couldn't craft or place a crafting table (missing wood or space)
                     finishCraft();
                     return;
                 }
@@ -84,8 +94,10 @@ public final class CompanionCraftGoal extends Goal {
         if (companion.distanceToSqr(center) <= TABLE_USE_REACH_SQ) {
             companion.getNavigation().stop();
             companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
-            BasicCrafter.CraftResult res = BasicCrafter.craft(companion, task.itemQuery(), task.count(), true);
-            if (res.ok()) {
+            LiveRecipeResolver.DynamicCraftOutcome outcome = LiveRecipeResolver.craftFromLiveRecipes(
+                    server, companion, task.itemQuery(), task.count(), true
+            );
+            if (outcome.ok()) {
                 EquipmentSelector.equipBestGear(companion);
             }
             finishCraft();
