@@ -51,7 +51,7 @@ public final class CommandRouter {
 
         switch (command.action()) {
             case "say", "chat" -> handleSay(server, displayName, command);
-            case "status" -> handleStatus(command);
+            case "status" -> handleStatus(server, command);
             case "ping" -> handlePing(command);
             default -> handleCompanionAction(server, command);
         }
@@ -67,7 +67,7 @@ public final class CommandRouter {
         LOGGER.info("[Chat Bridge] {}", formatted);
     }
 
-    private void handleStatus(BridgeCommand command) {
+    private void handleStatus(MinecraftServer server, BridgeCommand command) {
         WorldContext world = bridgeManager.getActiveWorld();
         if (world == null) {
             return;
@@ -76,7 +76,7 @@ public final class CommandRouter {
         payload.put("command_id", command.commandId());
         payload.put("status", "ok");
         payload.put("server", statusSnapshot.getSnapshot());
-        companionManager.getCompanion(command.botId())
+        companionManager.getCompanion(server, command.botId())
                 .ifPresent(entity -> payload.put("companion", entity.toStatusMap()));
         bridgeManager.publishEvent(BridgeEvent.forBot(BridgeEventType.BOT_STATUS, world, command.botId(), payload));
     }

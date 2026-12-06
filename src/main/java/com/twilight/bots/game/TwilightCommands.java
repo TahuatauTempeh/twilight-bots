@@ -136,7 +136,7 @@ public final class TwilightCommands {
                     "[Twilight] Only " + manager.getRequiredOwnerName(botId) + " can dismiss " + botId + "!"));
             return 0;
         }
-        boolean removed = manager.despawn(botId);
+        boolean removed = manager.despawn(source.getServer(), botId);
         source.sendSuccess(
                 () -> Component.literal(removed
                         ? "[Twilight] Dismissed " + botId + "."
