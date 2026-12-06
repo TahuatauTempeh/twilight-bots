@@ -1,20 +1,28 @@
 package com.twilight.bots.companion;
 
 import com.twilight.bots.companion.survival.AutonomousRoutineGoal;
+import com.twilight.bots.companion.survival.CompanionChestGoal;
 import com.twilight.bots.companion.survival.CompanionCraftGoal;
+import com.twilight.bots.companion.survival.CompanionDigGoal;
+import com.twilight.bots.companion.survival.CompanionFarmGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
+import com.twilight.bots.companion.survival.CompanionSmeltGoal;
 import com.twilight.bots.companion.survival.CompanionSurvivalGoal;
 import com.twilight.bots.companion.survival.EquipmentSelector;
 import com.twilight.bots.companion.survival.GatherHint;
 import com.twilight.bots.companion.survival.SurvivalReflexController;
 import com.twilight.bots.companion.survival.WorldScanner;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -25,12 +33,17 @@ import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
+import net.minecraft.world.entity.ai.goal.OpenDoorGoal;
 import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
 import net.minecraft.world.phys.Vec3;
@@ -65,12 +78,19 @@ public class CompanionEntity extends PathfinderMob {
     private String attackTargetFilter = "";
     private CompanionGatherGoal.GatherTask gatherTask;
     private CompanionCraftGoal.CraftTask craftTask;
+    private CompanionChestGoal.ChestTask chestTask;
+    private CompanionSmeltGoal.SmeltTask smeltTask;
+    private CompanionDigGoal.DigTask digTask;
+    private CompanionFarmGoal.FarmTask farmTask;
     private CompanionGatherGoal.GatherTask pendingFollowUpGather;
     private CompanionCraftGoal.CraftTask pendingFollowUpCraft;
     private BlockPos homePos;
     private BlockPos lastDeathPos;
     private int hunger = MAX_HUNGER;
     private int pickupCooldownTicks = 0;
+    private int gateCheckTicks = 0;
+    private long lastChatFeedbackMs = 0L;
+    private boolean handlingBackpackChange = false;
 
     private Consumer<CompanionEntity> lowHealthListener;
     private BiConsumer<CompanionEntity, BlockPos> deathListener;
@@ -81,6 +101,25 @@ public class CompanionEntity extends PathfinderMob {
         super(entityType, level);
         this.setPersistenceRequired();
         this.setCanPickUpLoot(false);
+        this.getNavigation().setCanOpenDoors(true);
+        this.getNavigation().setCanFloat(true);
+        this.setPathfindingMalus(PathType.LAVA, -1.0F);
+        this.setPathfindingMalus(PathType.FIRE, 16.0F);
+        this.setPathfindingMalus(PathType.FIRE_IN_NEIGHBOR, 8.0F);
+        this.backpack.setChangeListener(() -> {
+            if (handlingBackpackChange) {
+                return;
+            }
+            if (this.level() instanceof ServerLevel && this.isAlive()) {
+                handlingBackpackChange = true;
+                try {
+                    EquipmentSelector.equipBestGear(this);
+                    notifyStatusChanged();
+                } finally {
+                    handlingBackpackChange = false;
+                }
+            }
+        });
     }
 
     public static AttributeSupplier.Builder createCompanionAttributes() {
@@ -102,13 +141,34 @@ public class CompanionEntity extends PathfinderMob {
     @Override
     protected void registerGoals() {
         this.goalSelector.addGoal(0, new FloatGoal(this));
+        this.goalSelector.addGoal(0, new OpenDoorGoal(this, true));
         this.goalSelector.addGoal(1, new CompanionSurvivalGoal(this));
         this.goalSelector.addGoal(2, new CompanionCraftGoal(this));
+        this.goalSelector.addGoal(2, new CompanionChestGoal(this));
+        this.goalSelector.addGoal(2, new CompanionSmeltGoal(this));
         this.goalSelector.addGoal(3, new CompanionGatherGoal(this));
+        this.goalSelector.addGoal(3, new CompanionDigGoal(this));
+        this.goalSelector.addGoal(3, new CompanionFarmGoal(this));
         this.goalSelector.addGoal(4, new AutonomousRoutineGoal(this));
         this.goalSelector.addGoal(5, new CompanionActionGoal(this));
         this.goalSelector.addGoal(6, new LookAtPlayerGoal(this, Player.class, 8.0F));
         this.goalSelector.addGoal(7, new RandomLookAroundGoal(this));
+    }
+
+    @Override
+    protected InteractionResult mobInteract(Player player, InteractionHand hand) {
+        if (hand != InteractionHand.MAIN_HAND) {
+            return InteractionResult.PASS;
+        }
+        if (!this.level().isClientSide()) {
+            String label = this.getCustomName() != null ? this.getCustomName().getString() : this.getBotId();
+            player.openMenu(new SimpleMenuProvider(
+                    (syncId, playerInventory, p) -> ChestMenu.threeRows(syncId, playerInventory, this.backpack.getContainer()),
+                    Component.literal(label + "'s Backpack")
+            ));
+            this.playSound(SoundEvents.CHEST_OPEN, 0.5F, 1.1F);
+        }
+        return InteractionResult.SUCCESS;
     }
 
     @Override
@@ -122,7 +182,49 @@ public class CompanionEntity extends PathfinderMob {
                 pickupNearbyItems();
                 pickupCooldownTicks = 10;
             }
+            if (gateCheckTicks > 0) {
+                gateCheckTicks--;
+            } else {
+                tryOpenBlockingFenceGate(serverLevel);
+                gateCheckTicks = 8;
+            }
         }
+    }
+
+    private void tryOpenBlockingFenceGate(ServerLevel level) {
+        if (!this.getNavigation().isInProgress()) {
+            return;
+        }
+        BlockPos feet = this.blockPosition();
+        Direction facing = this.getDirection();
+        BlockPos[] candidates = {feet, feet.relative(facing)};
+        for (BlockPos pos : candidates) {
+            BlockState state = level.getBlockState(pos);
+            if (state.getBlock() instanceof FenceGateBlock && !state.getValue(FenceGateBlock.OPEN)) {
+                level.setBlockAndUpdate(pos, state.setValue(FenceGateBlock.OPEN, true));
+                this.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
+                this.playSound(SoundEvents.FENCE_GATE_OPEN, 0.7F, 1.0F);
+                return;
+            }
+        }
+    }
+
+    /**
+     * Sends a brief, rate-limited in-game chat note from this companion (used for clear failure feedback).
+     */
+    public void sayInChat(String message) {
+        if (message == null || message.isBlank() || !(this.level() instanceof ServerLevel serverLevel)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastChatFeedbackMs < 2_000L) {
+            return;
+        }
+        lastChatFeedbackMs = now;
+        String label = this.getCustomName() != null ? this.getCustomName().getString() : this.getBotId();
+        serverLevel.getServer().getPlayerList().broadcastSystemMessage(
+                Component.literal("<" + label + "> " + message.trim()), false
+        );
     }
 
     @Override
@@ -286,6 +388,58 @@ public class CompanionEntity extends PathfinderMob {
         this.craftTask = null;
     }
 
+    public CompanionChestGoal.ChestTask getChestTask() {
+        return chestTask;
+    }
+
+    public void startChestTask(CompanionChestGoal.Operation operation, String itemQuery, int count) {
+        this.chestTask = new CompanionChestGoal.ChestTask(operation, itemQuery, count);
+        this.setMode(CompanionMode.CHEST);
+    }
+
+    public void clearChestTask() {
+        this.chestTask = null;
+    }
+
+    public CompanionSmeltGoal.SmeltTask getSmeltTask() {
+        return smeltTask;
+    }
+
+    public void startSmeltTask(String itemQuery, int count) {
+        this.smeltTask = new CompanionSmeltGoal.SmeltTask(itemQuery, count);
+        this.setMode(CompanionMode.SMELT);
+    }
+
+    public void clearSmeltTask() {
+        this.smeltTask = null;
+    }
+
+    public CompanionDigGoal.DigTask getDigTask() {
+        return digTask;
+    }
+
+    public void startDigTask(CompanionDigGoal.DigStyle style, Direction direction, int length) {
+        this.digTask = new CompanionDigGoal.DigTask(style, direction, length);
+        this.setMode(CompanionMode.DIG);
+    }
+
+    public void clearDigTask() {
+        this.digTask = null;
+    }
+
+    public CompanionFarmGoal.FarmTask getFarmTask() {
+        return farmTask;
+    }
+
+    public void startFarmTask(String cropFilter, int maxHarvest) {
+        this.farmTask = new CompanionFarmGoal.FarmTask(cropFilter, maxHarvest);
+        this.setMode(CompanionMode.FARM);
+    }
+
+    public void clearFarmTask() {
+        this.farmTask = null;
+    }
+
     public CompanionGatherGoal.GatherTask pollPendingFollowUpGather() {
         CompanionGatherGoal.GatherTask next = this.pendingFollowUpGather;
         this.pendingFollowUpGather = null;
@@ -343,6 +497,18 @@ public class CompanionEntity extends PathfinderMob {
         }
         if (safeMode != CompanionMode.CRAFT) {
             this.craftTask = null;
+        }
+        if (safeMode != CompanionMode.CHEST) {
+            this.chestTask = null;
+        }
+        if (safeMode != CompanionMode.SMELT) {
+            this.smeltTask = null;
+        }
+        if (safeMode != CompanionMode.DIG) {
+            this.digTask = null;
+        }
+        if (safeMode != CompanionMode.FARM) {
+            this.farmTask = null;
         }
         if (safeMode != CompanionMode.MINE && safeMode != CompanionMode.CRAFT) {
             clearPendingFollowUps();

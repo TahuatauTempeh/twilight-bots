@@ -84,6 +84,26 @@ public final class EquipmentSelector {
         return false;
     }
 
+    public static boolean hasStoneOrBetterPickaxe(CompanionEntity companion) {
+        if (isStoneOrBetterPickaxe(companion.getItemBySlot(EquipmentSlot.MAINHAND))) {
+            return true;
+        }
+        SimpleContainer container = companion.getBackpack().getContainer();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            if (isStoneOrBetterPickaxe(container.getItem(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isStoneOrBetterPickaxe(ItemStack stack) {
+        if (!isPickaxe(stack)) {
+            return false;
+        }
+        return scoreMaterialTier(CompanionInventory.getItemId(stack)) >= 20;
+    }
+
     public static boolean equipBestToolForBlock(CompanionEntity companion, String normalizedBlockQuery) {
         if (normalizedBlockQuery == null || normalizedBlockQuery.isEmpty()) {
             return false;

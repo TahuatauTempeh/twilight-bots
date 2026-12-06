@@ -18,10 +18,11 @@ import java.util.Objects;
  */
 public final class CompanionActionGoal extends Goal {
     private static final double WALK_SPEED = 1.05;
-    private static final double CATCHUP_SPEED = 1.25;
-    private static final double FOLLOW_START_DIST_SQ = 12.25; // start moving cleanly once > 3.5 blocks away
-    private static final double FOLLOW_STOP_DIST_SQ = 6.25;   // settle comfortably at 2.5 blocks
-    private static final double TELEPORT_DIST_SQ = 1600.0;    // 40 blocks
+    private static final double SPRINT_SPEED = 1.42;
+    private static final double SPRINT_START_DIST_SQ = 64.0;   // sprint catch-up when > 8 blocks behind
+    private static final double FOLLOW_START_DIST_SQ = 12.25;  // start moving cleanly once > 3.5 blocks away
+    private static final double FOLLOW_STOP_DIST_SQ = 6.25;    // settle comfortably at 2.5 blocks
+    private static final double TELEPORT_DIST_SQ = 1600.0;     // 40 blocks
 
     private final CompanionEntity companion;
     private int recalcCooldownTicks = 0;
@@ -38,7 +39,13 @@ public final class CompanionActionGoal extends Goal {
     @Override
     public boolean canUse() {
         CompanionMode mode = companion.getMode();
-        return mode != CompanionMode.MINE && mode != CompanionMode.HUNT && mode != CompanionMode.CRAFT;
+        return mode != CompanionMode.MINE
+                && mode != CompanionMode.HUNT
+                && mode != CompanionMode.CRAFT
+                && mode != CompanionMode.CHEST
+                && mode != CompanionMode.SMELT
+                && mode != CompanionMode.DIG
+                && mode != CompanionMode.FARM;
     }
 
     @Override
@@ -62,6 +69,7 @@ public final class CompanionActionGoal extends Goal {
         if (companion.isSitting() || mode == CompanionMode.SIT || mode == CompanionMode.STAY || mode == CompanionMode.IDLE) {
             activelyFollowing = false;
             stuckTicks = 0;
+            companion.setSprinting(false);
             companion.getNavigation().stop();
             return;
         }
@@ -100,6 +108,7 @@ public final class CompanionActionGoal extends Goal {
         if (distSq <= FOLLOW_STOP_DIST_SQ) {
             activelyFollowing = false;
             stuckTicks = 0;
+            companion.setSprinting(false);
             companion.getNavigation().stop();
             if (stopOnArrival) {
                 companion.setMode(CompanionMode.STAY);
@@ -110,6 +119,7 @@ public final class CompanionActionGoal extends Goal {
         if (!stopOnArrival && distSq >= TELEPORT_DIST_SQ) {
             BlockPos safePos = target.blockPosition().offset(1, 0, 1);
             companion.teleportTo(safePos.getX() + 0.5, safePos.getY(), safePos.getZ() + 0.5);
+            companion.setSprinting(false);
             companion.getNavigation().stop();
             activelyFollowing = false;
             stuckTicks = 0;
@@ -118,14 +128,18 @@ public final class CompanionActionGoal extends Goal {
 
         // Hysteresis prevents pacing forward/backward when hovering near stop distance
         if (!stopOnArrival && !activelyFollowing && distSq < FOLLOW_START_DIST_SQ) {
+            companion.setSprinting(false);
             return;
         }
         activelyFollowing = true;
 
+        boolean shouldSprint = distSq > SPRINT_START_DIST_SQ && !companion.isInWater();
+        companion.setSprinting(shouldSprint);
+
         if (recalcCooldownTicks <= 0) {
-            double speed = distSq > 100.0 ? CATCHUP_SPEED : WALK_SPEED;
+            double speed = shouldSprint ? SPRINT_SPEED : WALK_SPEED;
             companion.getNavigation().moveTo(target, speed);
-            recalcCooldownTicks = 14;
+            recalcCooldownTicks = 12;
         }
 
         checkAndRecoverIfStuck(level, target.blockPosition());
@@ -152,6 +166,7 @@ public final class CompanionActionGoal extends Goal {
     }
 
     private void tickRoam(ServerLevel level) {
+        companion.setSprinting(false);
         if (companion.getNavigation().isInProgress()) {
             // Stop cleanly if stuck on a ledge while roaming instead of pacing back and forth
             stuckTicks++;
@@ -178,13 +193,27 @@ public final class CompanionActionGoal extends Goal {
         if (targetPos == null) {
             targetPos = DefaultRandomPos.getPos(companion, 7, 2);
         }
-        if (targetPos != null && companion.position().distanceToSqr(targetPos) >= 9.0) {
+        if (targetPos != null
+                && companion.position().distanceToSqr(targetPos) >= 9.0
+                && isSafeRoamTarget(level, targetPos)) {
             companion.getNavigation().moveTo(targetPos.x, targetPos.y, targetPos.z, 0.82);
             lastProgressPos = companion.position();
             roamPauseTicks = 80 + companion.getRandom().nextInt(100); // chill 4–9s pauses
         } else {
             roamPauseTicks = 60;
         }
+    }
+
+    private boolean isSafeRoamTarget(ServerLevel level, Vec3 targetPos) {
+        BlockPos pos = BlockPos.containing(targetPos);
+        // Avoid walking off steep cliffs or into lava/fire while casually roaming
+        if (companion.blockPosition().getY() - pos.getY() > 3) {
+            return false;
+        }
+        if (!level.getFluidState(pos).isEmpty() || !level.getFluidState(pos.below()).isEmpty()) {
+            return false;
+        }
+        return !level.getBlockState(pos.below()).isAir();
     }
 
     private void checkAndRecoverIfStuck(ServerLevel level, BlockPos goalPos) {

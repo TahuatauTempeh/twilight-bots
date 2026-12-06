@@ -3,6 +3,7 @@ package com.twilight.bots.game;
 import com.twilight.bots.companion.CompanionEntity;
 import com.twilight.bots.companion.CompanionManager;
 import com.twilight.bots.companion.survival.BasicCrafter;
+import com.twilight.bots.companion.survival.CompanionDigGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.GatherHint;
 import com.twilight.bots.companion.survival.MovementAssist;
@@ -53,6 +54,21 @@ public final class NaturalChatCommandParser {
     );
     private static final Pattern GIVE_DROP_ITEM_FIRST_PATTERN = Pattern.compile(
             "\\b(?:give|drop|toss|throw|hand)\\s+(?:me\\s+)?(?:(all(?:\\s+(?:your|the))?|some|a|an|your|the)\\s+)?([a-z0-9_]+)(?:\\s+(\\d{1,2}))?"
+    );
+    private static final Pattern STORE_CHEST_PATTERN = Pattern.compile(
+            "\\b(?:store|deposit|put|stash)\\s+(?:(all(?:\\s+(?:your|the))?|everything|some|your|the|a|an)\\s+)?([a-z0-9_]+)?(?:\\s+in(?:to)?\\s+(?:the\\s+)?chest)?"
+    );
+    private static final Pattern TAKE_CHEST_PATTERN = Pattern.compile(
+            "\\b(?:take|grab|get|fetch)\\s+(?:(all|some|a|an|the|\\d{1,2})\\s+)?([a-z0-9_]+)\\s+from\\s+(?:the\\s+)?chest\\b"
+    );
+    private static final Pattern SMELT_COOK_PATTERN = Pattern.compile(
+            "\\b(?:smelt|cook)\\s+(?:some\\s+|all\\s+|your\\s+|the\\s+|a\\s+)?([a-z0-9_]+)?(?:\\s+(\\d{1,2}))?"
+    );
+    private static final Pattern DIG_PATTERN = Pattern.compile(
+            "\\b(?:dig\\s+(?:a\\s+)?(?:tunnel|forward|ahead|out)|clear\\s+(?:this\\s+|the\\s+)?area)\\b"
+    );
+    private static final Pattern FARM_PATTERN = Pattern.compile(
+            "\\b(?:harvest|farm)\\s*(?:the\\s+|some\\s+|all\\s+)?([a-z0-9_]+)?"
     );
 
     private NaturalChatCommandParser() {
@@ -152,11 +168,31 @@ public final class NaturalChatCommandParser {
                             botId, drop.itemQuery(), drop.count(), dropped);
                     if (dropped > 0) {
                         executedAny = true;
+                    } else {
+                        companion.sayInChat("don't have any " + drop.itemQuery().replace('_', ' ') + " in my bag.");
                     }
                 }
+            } else if ("dig".equals(parsed.action())) {
+                boolean isClear = parsed.arg().startsWith("clear");
+                CompanionDigGoal.DigStyle style = isClear
+                        ? CompanionDigGoal.DigStyle.CLEAR
+                        : CompanionDigGoal.DigStyle.TUNNEL;
+                int length = 6;
+                Matcher num = NUMBER_PATTERN.matcher(parsed.arg());
+                if (num.find()) {
+                    length = Math.max(2, Math.min(12, Integer.parseInt(num.group(1))));
+                }
+                companion.clearPendingFollowUps();
+                companion.startDigTask(style, sender.getDirection(), length);
+                companion.notifyStatusChanged();
+                LOGGER.info("[NaturalChat] {} -> dig {} (dir={}, len={})", botId, style, sender.getDirection(), length);
+                executedAny = true;
             } else if ("pillar_and_chop".equals(parsed.action())) {
                 if (companion.level() instanceof ServerLevel level) {
                     boolean pillared = MovementAssist.tryPillarUp(level, companion);
+                    if (!pillared) {
+                        companion.sayInChat("no solid blocks to pillar up with.");
+                    }
                     companion.clearPendingFollowUps();
                     companion.startGatherTask("log", 24, true, parsed.spatialHint(),
                             resolveFocusPoint(parsed.spatialHint(), sender, companion));
@@ -173,6 +209,7 @@ public final class NaturalChatCommandParser {
                 } else {
                     LOGGER.info("[NaturalChat] {} -> {} {} failed ({})",
                             botId, parsed.action(), parsed.arg(), result.message());
+                    emitFailureFeedback(companion, parsed.action(), parsed.arg(), result.message());
                 }
             }
         }
@@ -193,6 +230,63 @@ public final class NaturalChatCommandParser {
                 return Optional.of(new ParsedChatAction("pillar_and_chop", "log 24", true, hint));
             }
             return Optional.of(ParsedChatAction.simple("pillar", "1"));
+        }
+
+        // 0b. Chest interactions ("take food from the chest", "put your logs in the chest", "store everything")
+        Matcher takeChest = TAKE_CHEST_PATTERN.matcher(lower);
+        if (takeChest.find()) {
+            String qty = takeChest.group(1);
+            String item = takeChest.group(2).trim();
+            if (!isIgnoredDropWord(item)) {
+                int count = (qty != null && qty.matches("\\d+")) ? Integer.parseInt(qty)
+                        : ("a".equals(qty) || "an".equals(qty) ? 1 : 64);
+                return Optional.of(ParsedChatAction.simple("take", item + " " + count));
+            }
+        }
+        if (lower.contains("chest") || lower.matches(".*\\b(store|deposit|stash)\\b.*")) {
+            Matcher storeChest = STORE_CHEST_PATTERN.matcher(lower);
+            if (storeChest.find()) {
+                String det = storeChest.group(1);
+                String item = storeChest.group(2);
+                if ("everything".equals(det) || (det != null && det.startsWith("all") && (item == null || "in".equals(item)))) {
+                    return Optional.of(ParsedChatAction.simple("store", "all"));
+                }
+                if (item != null && !isIgnoredDropWord(item) && !"chest".equals(item) && !"in".equals(item)) {
+                    return Optional.of(ParsedChatAction.simple("store", item + " 64"));
+                }
+                if (lower.matches(".*\\b(store|deposit|stash)\\b.*")) {
+                    return Optional.of(ParsedChatAction.simple("store", "all"));
+                }
+            }
+        }
+
+        // 0c. Smelting & cooking ("smelt iron", "cook beef", "cook food")
+        Matcher smeltMatcher = SMELT_COOK_PATTERN.matcher(lower);
+        if (smeltMatcher.find()) {
+            String item = smeltMatcher.group(1);
+            String countStr = smeltMatcher.group(2);
+            boolean isCook = lower.contains("cook");
+            String target = (item == null || isIgnoredDropWord(item)) ? (isCook ? "food" : "any") : item.trim();
+            int count = countStr != null ? Integer.parseInt(countStr) : 16;
+            return Optional.of(ParsedChatAction.simple("smelt", target + " " + count));
+        }
+
+        // 0d. Digging a tunnel or clearing an area ("dig a tunnel", "clear this area")
+        if (DIG_PATTERN.matcher(lower).find()) {
+            boolean clear = lower.contains("clear");
+            Matcher num = NUMBER_PATTERN.matcher(lower);
+            int len = num.find() ? Integer.parseInt(num.group(1)) : 6;
+            return Optional.of(ParsedChatAction.simple("dig", clear ? "clear" : "tunnel " + len));
+        }
+
+        // 0e. Farming / harvesting crops ("harvest crops", "farm wheat")
+        Matcher farmMatcher = FARM_PATTERN.matcher(lower);
+        if (farmMatcher.find()) {
+            String crop = farmMatcher.group(1);
+            String filter = (crop == null || isIgnoredDropWord(crop) || "crops".equals(crop) || "crop".equals(crop))
+                    ? "all"
+                    : crop.trim();
+            return Optional.of(ParsedChatAction.simple("farm", filter));
         }
 
         // 1. Give / Drop / Toss items ("give me 1 log", "drop 3 logs", "give me your logs", "drop all")
@@ -380,7 +474,21 @@ public final class NaturalChatCommandParser {
                 || "that".equals(word) || "this".equals(word)
                 || "down".equals(word) || "here".equals(word)
                 || "there".equals(word) || "some".equals(word)
-                || "your".equals(word) || "the".equals(word);
+                || "your".equals(word) || "the".equals(word)
+                || "into".equals(word) || "from".equals(word);
+    }
+
+    private static void emitFailureFeedback(CompanionEntity companion, String action, String arg, String reason) {
+        switch (action) {
+            case "place" -> companion.sayInChat("can't place " + arg.split("\\s+")[0].replace('_', ' ') + " (none in my bag or no space).");
+            case "pillar" -> companion.sayInChat("no solid blocks to pillar up with.");
+            case "craft" -> companion.sayInChat("unknown_recipe".equals(reason)
+                    ? "don't know how to craft " + arg.replace('_', ' ') + "."
+                    : "couldn't craft " + arg.replace('_', ' ') + ".");
+            default -> {
+                // Other failures already report or don't need chat noise
+            }
+        }
     }
 
     private static boolean containsWord(String text, String word) {

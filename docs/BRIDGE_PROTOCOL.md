@@ -156,7 +156,13 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 | `mine` (`gather`) | `"oak_log 8"` or `"cobblestone 8"` | Strict whole-token matching, whole-tree flood-fill, single-tree mode (`"mine a tree"`), spatial targeting (`by the water/beach`, `in front of me/you`), natural `stone` -> `cobblestone` matching, real tool-based drops (`Block.dropResources`), and auto-preparing a pickaxe/wood when needed! |
 | `craft` | `"wooden_sword"` or `"bucket"` | Queries Minecraft's live `RecipeManager` (ALL 1,000+ vanilla & modded recipes!): 2x2 crafts in-hand, 3x3 uses or places a real `crafting_table` first (and chops 1 tree first if out of wood)! |
 | `recipe` | `"piston"` or `"cake"` | Looks up the exact grid size, crafting-table requirement, and ingredients straight from Minecraft's live `RecipeManager` |
-| `place` | `"crafting_table"` or `"cobblestone"` | Places a matching block from the companion's backpack onto solid ground nearby |
+| `place` | `"crafting_table"` or `"logs 4"` | Places 1–16 matching blocks from backpack on solid ground nearby (handles plurals & `"blocks"`) |
+| `pillar` | `"1"` | Jump-places a solid block (`dirt`, `cobblestone`, `*_planks`, `*_log`, or fallback block) under feet |
+| `store` (`deposit`) | `"all"` or `"cobblestone 64"` | Walks to nearest chest/barrel and deposits matching items |
+| `take` (`grab`) | `"food"` or `"pickaxe 1"` | Walks to nearest chest/barrel and retrieves matching items |
+| `smelt` (`cook`) | `"iron"` or `"beef"` | Uses nearest furnace (or crafts & places one from 8 cobblestone), loads fuel, smelts via live `RecipeType.SMELTING`, and collects results |
+| `dig` (`tunnel`, `clear`) | `"tunnel 6"` or `"clear"` | Digs a 2-high tunnel or clears a 3x3x2 area safely (avoids fluids, auto-torches when dark) |
+| `farm` (`harvest`) | `"all"` or `"wheat"` | Harvests nearby mature crops and replants them automatically |
 | `hunt` | `""` | Hunts nearby passive animals for food (only runs autonomously if starving with 0 food) |
 | `recover` | `""` | Walks back to the companion's last death coordinates (jump-pillars out of pits if stuck) |
 | `inventory` (`inv`) | `""` | Emits backpack item counts |

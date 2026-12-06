@@ -16,7 +16,20 @@ import java.util.Map;
 public final class CompanionInventory {
     public static final int BACKPACK_SLOTS = 27;
 
-    private final SimpleContainer container = new SimpleContainer(BACKPACK_SLOTS);
+    private Runnable changeListener;
+    private final SimpleContainer container = new SimpleContainer(BACKPACK_SLOTS) {
+        @Override
+        public void setChanged() {
+            super.setChanged();
+            if (changeListener != null) {
+                changeListener.run();
+            }
+        }
+    };
+
+    public void setChangeListener(Runnable changeListener) {
+        this.changeListener = changeListener;
+    }
 
     public SimpleContainer getContainer() {
         return container;

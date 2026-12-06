@@ -78,6 +78,7 @@ public final class CompanionCraftGoal extends Goal {
             if (tryGatherPrerequisiteWood(task)) {
                 return;
             }
+            companion.sayInChat("missing ingredients to craft " + task.itemQuery().replace('_', ' ') + ".");
             finishCraft();
             return;
         }
@@ -91,6 +92,7 @@ public final class CompanionCraftGoal extends Goal {
                     if (tryGatherPrerequisiteWood(task)) {
                         return;
                     }
+                    companion.sayInChat("need a crafting table or wood to craft " + task.itemQuery().replace('_', ' ') + ".");
                     finishCraft();
                     return;
                 }
@@ -113,6 +115,7 @@ public final class CompanionCraftGoal extends Goal {
             if (tryGatherPrerequisiteWood(task)) {
                 return;
             }
+            companion.sayInChat("missing ingredients to craft " + task.itemQuery().replace('_', ' ') + ".");
             finishCraft();
         } else if (navCooldown <= 0) {
             companion.getNavigation().moveTo(center.x, center.y, center.z, 1.05);
