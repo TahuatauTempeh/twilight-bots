@@ -105,6 +105,55 @@ public final class BasicCrafter {
     }
 
     /**
+     * Automatically places a torch from the companion's backpack at her feet when light level is low (<= 6).
+     */
+    public static boolean tryPlaceTorchIfDark(ServerLevel level, CompanionEntity companion) {
+        if (level == null || companion == null) {
+            return false;
+        }
+        BlockPos feet = companion.blockPosition();
+        if (level.getMaxLocalRawBrightness(feet) > 6) {
+            return false;
+        }
+        if (!level.getBlockState(feet).isAir()
+                || level.getBlockState(feet.below()).getCollisionShape(level, feet.below()).isEmpty()) {
+            return false;
+        }
+        if (!consumeExact(companion, Items.TORCH, 1)) {
+            return false;
+        }
+        level.setBlockAndUpdate(feet, Blocks.TORCH.defaultBlockState());
+        companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
+        companion.playSound(SoundEvents.WOOD_PLACE, 0.7F, 1.0F);
+        companion.notifyStatusChanged();
+        return true;
+    }
+
+    /**
+     * Replants a sapling from the companion's backpack onto dirt/grass after finishing a tree.
+     */
+    public static boolean tryReplantSapling(ServerLevel level, CompanionEntity companion, BlockPos stumpPos) {
+        if (level == null || companion == null || stumpPos == null) {
+            return false;
+        }
+        if (!level.getBlockState(stumpPos).isAir()) {
+            return false;
+        }
+        Block below = level.getBlockState(stumpPos.below()).getBlock();
+        if (below != Blocks.DIRT && below != Blocks.GRASS_BLOCK && below != Blocks.PODZOL && below != Blocks.ROOTED_DIRT) {
+            return false;
+        }
+        Block sapling = consumeMatchingBlockItem(companion, "sapling");
+        if (sapling == null) {
+            return false;
+        }
+        level.setBlockAndUpdate(stumpPos, sapling.defaultBlockState());
+        companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
+        companion.playSound(SoundEvents.GRASS_PLACE, 0.65F, 1.0F);
+        return true;
+    }
+
+    /**
      * Ensures a real Crafting Table exists right beside the companion (reusing one within 4 blocks,
      * or crafting & placing a new one from backpack planks/logs).
      */

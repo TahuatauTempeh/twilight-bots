@@ -55,7 +55,9 @@ public final class CompanionGatherGoal extends Goal {
     private final Deque<BlockPos> activeTreeQueue = new ArrayDeque<>();
 
     private BlockPos currentTarget;
+    private BlockPos treeBasePos;
     private boolean startedSingleTree = false;
+    private boolean minedAnyBlock = false;
     private int breakTimer = 0;
     private int navCooldown = 0;
     private int stuckTicks = 0;
@@ -81,8 +83,10 @@ public final class CompanionGatherGoal extends Goal {
     @Override
     public void stop() {
         currentTarget = null;
+        treeBasePos = null;
         activeTreeQueue.clear();
         startedSingleTree = false;
+        minedAnyBlock = false;
         breakTimer = 0;
         stuckTicks = 0;
         lastCheckPos = null;
@@ -105,7 +109,25 @@ public final class CompanionGatherGoal extends Goal {
             return;
         }
 
-        // If asked to mine stone/cobblestone/ore without a pickaxe, automatically prepare one!
+        // If asked to mine iron/copper/lapis ore without a stone+ pickaxe, auto-upgrade to stone_pickaxe!
+        if (requiresStonePickaxe(normalizedQuery) && !EquipmentSelector.hasStoneOrBetterPickaxe(companion)) {
+            if (!task.prepAttempted()) {
+                companion.setPendingFollowUpGather(task.withPrepAttempted());
+                if (BasicCrafter.countMatching(companion, "cobblestone") >= 3) {
+                    companion.startCraftTask(new CompanionCraftGoal.CraftTask("stone_pickaxe", 1, false));
+                } else {
+                    companion.setPendingFollowUpCraft(new CompanionCraftGoal.CraftTask("stone_pickaxe", 1, false));
+                    companion.startGatherTask(new GatherTask("cobblestone", 3, false, GatherHint.NONE, null, false));
+                }
+                companion.notifyStatusChanged();
+                return;
+            }
+            companion.sayInChat("need a stone pickaxe to mine " + normalizedQuery.replace('_', ' ') + ".");
+            finishGathering();
+            return;
+        }
+
+        // If asked to mine stone/cobblestone/coal without any pickaxe, automatically prepare a wooden pickaxe!
         if (requiresPickaxe(normalizedQuery) && !EquipmentSelector.hasPickaxe(companion)) {
             if (!task.prepAttempted()) {
                 companion.setPendingFollowUpGather(task.withPrepAttempted());
@@ -113,6 +135,7 @@ public final class CompanionGatherGoal extends Goal {
                 companion.notifyStatusChanged();
                 return;
             }
+            companion.sayInChat("need a pickaxe to mine " + normalizedQuery.replace('_', ' ') + ".");
             finishGathering();
             return;
         }
@@ -127,6 +150,9 @@ public final class CompanionGatherGoal extends Goal {
             stuckTicks = 0;
             lastCheckPos = companion.position();
             if (currentTarget == null) {
+                if (!minedAnyBlock) {
+                    companion.sayInChat("couldn't find any " + normalizedQuery.replace('_', ' ') + " nearby.");
+                }
                 finishGathering();
                 return;
             }
@@ -158,6 +184,10 @@ public final class CompanionGatherGoal extends Goal {
                     );
                     if (level.destroyBlock(currentTarget, false, companion, 512)) {
                         companion.decrementGatherTask();
+                        minedAnyBlock = true;
+                        if (!isLogQuery(normalizedQuery)) {
+                            BasicCrafter.tryPlaceTorchIfDark(level, companion);
+                        }
                     }
                 }
                 currentTarget = null;
@@ -223,6 +253,7 @@ public final class CompanionGatherGoal extends Goal {
             List<BlockPos> fullTree = collectConnectedTreeLogs(level, next);
             if (!fullTree.isEmpty()) {
                 startedSingleTree = true;
+                treeBasePos = fullTree.get(0);
                 for (int i = 1; i < fullTree.size(); i++) {
                     activeTreeQueue.addLast(fullTree.get(i));
                 }
@@ -304,8 +335,13 @@ public final class CompanionGatherGoal extends Goal {
     }
 
     private void finishGathering() {
+        if (treeBasePos != null && companion.level() instanceof ServerLevel level) {
+            BasicCrafter.tryReplantSapling(level, companion, treeBasePos);
+        }
+        treeBasePos = null;
         activeTreeQueue.clear();
         startedSingleTree = false;
+        minedAnyBlock = false;
         companion.clearGatherTask();
         CompanionCraftGoal.CraftTask nextCraft = companion.pollPendingFollowUpCraft();
         if (nextCraft != null) {
@@ -410,6 +446,18 @@ public final class CompanionGatherGoal extends Goal {
 
     public static boolean isLogQuery(String normalizedQuery) {
         return "log".equals(normalizedQuery) || normalizedQuery.endsWith("_log");
+    }
+
+    public static boolean requiresStonePickaxe(String normalizedQuery) {
+        if (normalizedQuery == null || normalizedQuery.isEmpty()) {
+            return false;
+        }
+        return "iron_ore".equals(normalizedQuery)
+                || "deepslate_iron_ore".equals(normalizedQuery)
+                || "copper_ore".equals(normalizedQuery)
+                || "deepslate_copper_ore".equals(normalizedQuery)
+                || "lapis_ore".equals(normalizedQuery)
+                || "deepslate_lapis_ore".equals(normalizedQuery);
     }
 
     public static boolean requiresPickaxe(String normalizedQuery) {

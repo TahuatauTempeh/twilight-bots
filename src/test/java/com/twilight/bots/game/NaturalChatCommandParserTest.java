@@ -3,6 +3,7 @@ package com.twilight.bots.game;
 import com.twilight.bots.companion.CompanionInventory;
 import com.twilight.bots.companion.survival.BasicCrafter;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
+import com.twilight.bots.companion.survival.CompanionSmeltGoal;
 import com.twilight.bots.companion.survival.GatherHint;
 import com.twilight.bots.companion.survival.MovementAssist;
 import org.junit.jupiter.api.Test;
@@ -124,5 +125,63 @@ class NaturalChatCommandParserTest {
         assertTrue(BasicCrafter.matchesBlockItemId("birch_log", BasicCrafter.normalizeCraftTarget("logs")));
         assertTrue(CompanionInventory.matchesItemId("birch_log", "minecraft:birch_log", "logs"));
         assertTrue(CompanionInventory.matchesItemId("birch_log", "minecraft:birch_log", "log"));
+    }
+
+    @Test
+    void parsesV060SurvivalCommandsCleanly() {
+        var storeLogs = NaturalChatCommandParser.parse("tahucchi put your logs in the chest", "TahuAtauTempeh");
+        assertTrue(storeLogs.isPresent());
+        assertEquals("store", storeLogs.get().action());
+        assertEquals("logs 64", storeLogs.get().arg());
+
+        var storeAll = NaturalChatCommandParser.parse("tahucchi store everything in the chest", "TahuAtauTempeh");
+        assertTrue(storeAll.isPresent());
+        assertEquals("store", storeAll.get().action());
+        assertEquals("all", storeAll.get().arg());
+
+        var takeFood = NaturalChatCommandParser.parse("tahucchi grab food from the chest", "TahuAtauTempeh");
+        assertTrue(takeFood.isPresent());
+        assertEquals("take", takeFood.get().action());
+        assertEquals("food 64", takeFood.get().arg());
+
+        var smeltIron = NaturalChatCommandParser.parse("tahucchi smelt iron", "TahuAtauTempeh");
+        assertTrue(smeltIron.isPresent());
+        assertEquals("smelt", smeltIron.get().action());
+        assertEquals("iron 16", smeltIron.get().arg());
+
+        var cookFood = NaturalChatCommandParser.parse("tahucchi cook beef", "TahuAtauTempeh");
+        assertTrue(cookFood.isPresent());
+        assertEquals("smelt", cookFood.get().action());
+        assertEquals("beef 16", cookFood.get().arg());
+
+        var digTunnel = NaturalChatCommandParser.parse("tahucchi dig a tunnel 8", "TahuAtauTempeh");
+        assertTrue(digTunnel.isPresent());
+        assertEquals("dig", digTunnel.get().action());
+        assertEquals("tunnel 8", digTunnel.get().arg());
+
+        var clearArea = NaturalChatCommandParser.parse("tahucchi clear this area", "TahuAtauTempeh");
+        assertTrue(clearArea.isPresent());
+        assertEquals("dig", clearArea.get().action());
+        assertEquals("clear", clearArea.get().arg());
+
+        var farm = NaturalChatCommandParser.parse("tahucchi harvest wheat", "TahuAtauTempeh");
+        assertTrue(farm.isPresent());
+        assertEquals("farm", farm.get().action());
+        assertEquals("wheat", farm.get().arg());
+
+        // Ensure chest-related craft/place commands don't get hijacked by store!
+        var craftChest = NaturalChatCommandParser.parse("tahucchi craft a chest", "TahuAtauTempeh");
+        assertTrue(craftChest.isPresent());
+        assertEquals("craft", craftChest.get().action());
+        assertEquals("chest", craftChest.get().arg());
+
+        var placeChest = NaturalChatCommandParser.parse("tahucchi place a chest", "TahuAtauTempeh");
+        assertTrue(placeChest.isPresent());
+        assertEquals("place", placeChest.get().action());
+        assertEquals("chest 1", placeChest.get().arg());
+
+        assertTrue(CompanionGatherGoal.requiresStonePickaxe("iron_ore"));
+        assertFalse(CompanionGatherGoal.requiresStonePickaxe("cobblestone"));
+        assertEquals("beef", CompanionSmeltGoal.normalizeSmeltQuery("steak"));
     }
 }

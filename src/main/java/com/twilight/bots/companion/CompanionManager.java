@@ -1,12 +1,16 @@
 package com.twilight.bots.companion;
 
 import com.twilight.bots.companion.survival.BasicCrafter;
+import com.twilight.bots.companion.survival.CompanionChestGoal;
+import com.twilight.bots.companion.survival.CompanionDigGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
+import com.twilight.bots.companion.survival.CompanionSmeltGoal;
 import com.twilight.bots.companion.survival.LiveRecipeResolver;
 import com.twilight.bots.companion.survival.MovementAssist;
 import com.twilight.bots.config.BotProfile;
 import com.twilight.bots.config.TwilightConfig;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -530,6 +534,65 @@ public final class CompanionManager {
             case "hunt" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 companion.setMode(CompanionMode.HUNT);
                 return ActionResult.success("hunting", companion.toStatusMap());
+            });
+            case "store", "deposit" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                DropRequest req = parseDropArg(arg.isBlank() ? "all" : arg);
+                companion.startChestTask(CompanionChestGoal.Operation.STORE, req.itemQuery(), req.count());
+                return ActionResult.success("storing_in_chest", Map.of(
+                        "bot_id", botId,
+                        "item", req.itemQuery(),
+                        "count", req.count()
+                ));
+            });
+            case "take", "grab" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                DropRequest req = parseDropArg(arg.isBlank() ? "all" : arg);
+                companion.startChestTask(CompanionChestGoal.Operation.TAKE, req.itemQuery(), req.count());
+                return ActionResult.success("taking_from_chest", Map.of(
+                        "bot_id", botId,
+                        "item", req.itemQuery(),
+                        "count", req.count()
+                ));
+            });
+            case "smelt", "cook" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                DropRequest req = parseDropArg(arg.isBlank() ? "any" : arg);
+                String target = CompanionSmeltGoal.normalizeSmeltQuery(req.itemQuery());
+                int count = req.count() == Integer.MAX_VALUE ? 16 : req.count();
+                companion.startSmeltTask(target, count);
+                return ActionResult.success("smelting", Map.of(
+                        "bot_id", botId,
+                        "item", target,
+                        "count", count
+                ));
+            });
+            case "dig", "tunnel", "clear" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                String lowerArg = arg == null ? "" : arg.trim().toLowerCase();
+                boolean isClear = "clear".equals(action) || lowerArg.contains("clear") || lowerArg.contains("area");
+                CompanionDigGoal.DigStyle style = isClear
+                        ? CompanionDigGoal.DigStyle.CLEAR
+                        : CompanionDigGoal.DigStyle.TUNNEL;
+                int length = 6;
+                for (String token : lowerArg.split("\\s+")) {
+                    if (isInteger(token)) {
+                        length = Math.max(2, Math.min(12, Integer.parseInt(token)));
+                        break;
+                    }
+                }
+                ServerPlayer owner = findPreferredPlayer(server, companion.getOwnerName());
+                Direction dir = owner != null ? owner.getDirection() : companion.getDirection();
+                companion.startDigTask(style, dir, length);
+                return ActionResult.success("digging", Map.of(
+                        "bot_id", botId,
+                        "style", style.name().toLowerCase(),
+                        "length", length
+                ));
+            });
+            case "farm", "harvest" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                String crop = (arg == null || arg.isBlank()) ? "all" : arg.trim().toLowerCase();
+                companion.startFarmTask(crop, 24);
+                return ActionResult.success("farming", Map.of(
+                        "bot_id", botId,
+                        "crop", crop
+                ));
             });
             case "recover" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 BlockPos deathPos = companion.getLastDeathPos();
