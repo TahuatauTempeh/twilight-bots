@@ -6,9 +6,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.util.DefaultRandomPos;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -79,6 +82,7 @@ public final class CompanionActionGoal extends Goal {
             case COME -> tickFollowPlayer(serverLevel, true);
             case ROAM -> tickRoam(serverLevel);
             case RECOVER -> tickRecover(serverLevel);
+            case GOTO -> tickGoto(serverLevel);
             default -> companion.getNavigation().stop();
         }
     }
@@ -165,8 +169,46 @@ public final class CompanionActionGoal extends Goal {
         checkAndRecoverIfStuck(level, deathPos);
     }
 
+    private void tickGoto(ServerLevel level) {
+        BlockPos dest = companion.getGotoPos();
+        if (dest == null) {
+            companion.setMode(CompanionMode.STAY);
+            return;
+        }
+        double distSq = companion.distanceToSqr(Vec3.atCenterOf(dest));
+        if (distSq <= FOLLOW_STOP_DIST_SQ) {
+            companion.setSprinting(false);
+            companion.getNavigation().stop();
+            String label = companion.getGotoLabel().isBlank()
+                    ? (dest.getX() + "," + dest.getY() + "," + dest.getZ())
+                    : companion.getGotoLabel();
+            companion.recordActionResult("arrived at " + label);
+            companion.clearGotoTask();
+            companion.setMode(CompanionMode.STAY);
+            stuckTicks = 0;
+            return;
+        }
+        boolean sprint = distSq > SPRINT_START_DIST_SQ && !companion.isInWater();
+        companion.setSprinting(sprint);
+        if (recalcCooldownTicks <= 0) {
+            companion.getNavigation().moveTo(dest.getX() + 0.5, dest.getY(), dest.getZ() + 0.5,
+                    sprint ? SPRINT_SPEED : WALK_SPEED);
+            recalcCooldownTicks = 12;
+        }
+        checkAndRecoverIfStuck(level, dest);
+    }
+
     private void tickRoam(ServerLevel level) {
         companion.setSprinting(false);
+        // Mindcraft elbow_room: step back politely if standing directly inside a player's hitbox
+        if (tryGiveElbowRoom(level)) {
+            return;
+        }
+        // Mindcraft item_collecting: walk up to 8 blocks to pick up settled drops (age >= 2s)
+        if (companion.getBehaviors().isAutoPickup() && !companion.getNavigation().isInProgress()
+                && tryWalkToNearbyDrop(level)) {
+            return;
+        }
         if (companion.getNavigation().isInProgress()) {
             // Stop cleanly if stuck on a ledge while roaming instead of pacing back and forth
             stuckTicks++;
@@ -202,6 +244,40 @@ public final class CompanionActionGoal extends Goal {
         } else {
             roamPauseTicks = 60;
         }
+    }
+
+    private boolean tryGiveElbowRoom(ServerLevel level) {
+        if (recalcCooldownTicks > 0) return false;
+        for (ServerPlayer player : level.players()) {
+            if (player.isSpectator()) continue;
+            if (companion.distanceToSqr(player) < 0.64) { // < 0.8 blocks
+                Vec3 away = DefaultRandomPos.getPosAway(companion, 3, 1, player.position());
+                if (away != null && isSafeRoamTarget(level, away)) {
+                    companion.getNavigation().moveTo(away.x, away.y, away.z, 0.9);
+                    recalcCooldownTicks = 25;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean tryWalkToNearbyDrop(ServerLevel level) {
+        if (recalcCooldownTicks > 0) return false;
+        List<ItemEntity> drops = level.getEntitiesOfClass(
+                ItemEntity.class,
+                companion.getBoundingBox().inflate(8.0, 3.0, 8.0),
+                item -> item.isAlive() && !item.hasPickUpDelay() && item.getAge() >= 40 && !item.getItem().isEmpty()
+        );
+        ItemEntity nearest = drops.stream()
+                .min(Comparator.comparingDouble(companion::distanceToSqr))
+                .orElse(null);
+        if (nearest == null || companion.distanceToSqr(nearest) <= 4.0) {
+            return false;
+        }
+        companion.getNavigation().moveTo(nearest.getX(), nearest.getY(), nearest.getZ(), 1.0);
+        recalcCooldownTicks = 20;
+        return true;
     }
 
     private boolean isSafeRoamTarget(ServerLevel level, Vec3 targetPos) {

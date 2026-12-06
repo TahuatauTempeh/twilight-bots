@@ -7,7 +7,10 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.EnumSet;
@@ -25,6 +28,7 @@ public final class CompanionCraftGoal extends Goal {
 
     private final CompanionEntity companion;
     private BlockPos tablePos;
+    private BlockPos placedTempTablePos;
     private int navCooldown = 0;
 
     public CompanionCraftGoal(CompanionEntity companion) {
@@ -44,7 +48,9 @@ public final class CompanionCraftGoal extends Goal {
 
     @Override
     public void stop() {
+        reclaimTempTableIfAwayFromBase();
         tablePos = null;
+        placedTempTablePos = null;
     }
 
     @Override
@@ -72,13 +78,15 @@ public final class CompanionCraftGoal extends Goal {
             );
             if (outcome.ok()) {
                 EquipmentSelector.equipBestGear(companion);
+                companion.recordActionResult("crafted " + outcome.craftedCount() + " " + outcome.itemId());
                 finishCraft();
                 return;
             }
             if (tryGatherPrerequisiteWood(task)) {
                 return;
             }
-            companion.sayInChat("missing ingredients to craft " + task.itemQuery().replace('_', ' ') + ".");
+            companion.recordActionResult("craft " + task.itemQuery() + " FAILED: " + outcome.message());
+            companion.sayInChat("can't craft " + task.itemQuery().replace('_', ' ') + " (" + outcome.message() + ").");
             finishCraft();
             return;
         }
@@ -88,10 +96,13 @@ public final class CompanionCraftGoal extends Goal {
             tablePos = BasicCrafter.findNearbyCraftingTable(level, companion.blockPosition(), TABLE_SEARCH_RADIUS);
             if (tablePos == null) {
                 tablePos = BasicCrafter.ensureCraftingTablePlaced(level, companion);
-                if (tablePos == null) {
+                if (tablePos != null) {
+                    placedTempTablePos = tablePos;
+                } else {
                     if (tryGatherPrerequisiteWood(task)) {
                         return;
                     }
+                    companion.recordActionResult("craft " + task.itemQuery() + " FAILED: need crafting_table/wood");
                     companion.sayInChat("need a crafting table or wood to craft " + task.itemQuery().replace('_', ' ') + ".");
                     finishCraft();
                     return;
@@ -109,13 +120,15 @@ public final class CompanionCraftGoal extends Goal {
             );
             if (outcome.ok()) {
                 EquipmentSelector.equipBestGear(companion);
+                companion.recordActionResult("crafted " + outcome.craftedCount() + " " + outcome.itemId());
                 finishCraft();
                 return;
             }
             if (tryGatherPrerequisiteWood(task)) {
                 return;
             }
-            companion.sayInChat("missing ingredients to craft " + task.itemQuery().replace('_', ' ') + ".");
+            companion.recordActionResult("craft " + task.itemQuery() + " FAILED: " + outcome.message());
+            companion.sayInChat("can't craft " + task.itemQuery().replace('_', ' ') + " (" + outcome.message() + ").");
             finishCraft();
         } else if (navCooldown <= 0) {
             companion.getNavigation().moveTo(center.x, center.y, center.z, 1.05);
@@ -144,6 +157,7 @@ public final class CompanionCraftGoal extends Goal {
     }
 
     private void finishCraft() {
+        reclaimTempTableIfAwayFromBase();
         companion.clearCraftTask();
         CompanionGatherGoal.GatherTask nextGather = companion.pollPendingFollowUpGather();
         if (nextGather != null) {
@@ -153,6 +167,23 @@ public final class CompanionCraftGoal extends Goal {
         }
         companion.setMode(CompanionMode.ROAM);
         companion.notifyStatusChanged();
+    }
+
+    private void reclaimTempTableIfAwayFromBase() {
+        if (placedTempTablePos == null || !(companion.level() instanceof ServerLevel level)) {
+            return;
+        }
+        BlockPos pos = placedTempTablePos;
+        placedTempTablePos = null;
+        // Keep the crafting table if placed right at home/base; reclaim it if placed out in the wild!
+        BlockPos baseAnchor = companion.recallPlace("base").orElse(companion.getHomePos());
+        if (baseAnchor != null && pos.distSqr(baseAnchor) <= 144.0) {
+            return;
+        }
+        if (level.getBlockState(pos).is(Blocks.CRAFTING_TABLE)) {
+            level.destroyBlock(pos, false, companion, 512);
+            companion.getBackpack().addItem(new ItemStack(Items.CRAFTING_TABLE, 1));
+        }
     }
 
     public record CraftTask(String itemQuery, int count, boolean prepAttempted) {

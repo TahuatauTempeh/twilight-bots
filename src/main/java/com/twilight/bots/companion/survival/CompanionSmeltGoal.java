@@ -12,10 +12,12 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.item.crafting.SingleRecipeInput;
 import net.minecraft.world.level.block.AbstractFurnaceBlock;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -45,6 +47,7 @@ public final class CompanionSmeltGoal extends Goal {
 
     private final CompanionEntity companion;
     private BlockPos furnacePos;
+    private BlockPos placedTempFurnacePos;
     private boolean loadedFurnace = false;
     private int navCooldown = 0;
     private int waitTicks = 0;
@@ -70,7 +73,9 @@ public final class CompanionSmeltGoal extends Goal {
 
     @Override
     public void stop() {
+        reclaimTempFurnaceIfAwayFromBase();
         furnacePos = null;
+        placedTempFurnacePos = null;
         loadedFurnace = false;
         navCooldown = 0;
         waitTicks = 0;
@@ -175,9 +180,41 @@ public final class CompanionSmeltGoal extends Goal {
     }
 
     private void finish() {
+        if (collectedCount > 0) {
+            companion.recordActionResult("smelted " + collectedCount + " item(s)");
+        }
+        reclaimTempFurnaceIfAwayFromBase();
         companion.clearSmeltTask();
         companion.setMode(CompanionMode.ROAM);
         companion.notifyStatusChanged();
+    }
+
+    private void reclaimTempFurnaceIfAwayFromBase() {
+        if (placedTempFurnacePos == null || !(companion.level() instanceof ServerLevel level)) {
+            return;
+        }
+        BlockPos pos = placedTempFurnacePos;
+        placedTempFurnacePos = null;
+        if (level.getBlockEntity(pos) instanceof AbstractFurnaceBlockEntity furnace) {
+            collectFurnaceResult(furnace);
+            // Reclaim any leftover unburned input/fuel from our temporary field furnace
+            for (int slot : new int[]{SLOT_INPUT, SLOT_FUEL}) {
+                ItemStack left = furnace.getItem(slot);
+                if (!left.isEmpty()) {
+                    ItemStack rem = companion.getBackpack().addItem(left);
+                    furnace.setItem(slot, rem);
+                }
+            }
+            furnace.setChanged();
+        }
+        BlockPos baseAnchor = companion.recallPlace("base").orElse(companion.getHomePos());
+        if (baseAnchor != null && pos.distSqr(baseAnchor) <= 144.0) {
+            return;
+        }
+        if (level.getBlockState(pos).is(Blocks.FURNACE)) {
+            level.destroyBlock(pos, false, companion, 512);
+            companion.getBackpack().addItem(new ItemStack(Items.FURNACE, 1));
+        }
     }
 
     private BlockPos findOrPlaceFurnace(ServerLevel level) {
@@ -188,6 +225,7 @@ public final class CompanionSmeltGoal extends Goal {
         // Try placing a furnace already in backpack
         BlockPos placed = BasicCrafter.placeBlockNearSelf(level, companion, "furnace");
         if (placed != null) {
+            placedTempFurnacePos = placed;
             return placed;
         }
         // Try crafting a furnace from 8 cobblestone (requires a crafting table)
@@ -201,7 +239,11 @@ public final class CompanionSmeltGoal extends Goal {
                 LiveRecipeResolver.DynamicCraftOutcome crafted =
                         LiveRecipeResolver.craftFromLiveRecipes(server, companion, "furnace", 1, true);
                 if (crafted.ok()) {
-                    return BasicCrafter.placeBlockNearSelf(level, companion, "furnace");
+                    BlockPos placedNew = BasicCrafter.placeBlockNearSelf(level, companion, "furnace");
+                    if (placedNew != null) {
+                        placedTempFurnacePos = placedNew;
+                    }
+                    return placedNew;
                 }
             }
         }

@@ -42,15 +42,21 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -69,14 +75,28 @@ public class CompanionEntity extends PathfinderMob {
     private static final EntityDataAccessor<String> DATA_MODE =
             SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.STRING);
 
+    public record QueuedStep(String action, String arg) {
+    }
+
+    private static final int MAX_SAVED_PLACES = 16;
+    private static final int MAX_RECENT_REFLEXES = 3;
+    private static final int MAX_QUEUED_STEPS = 5;
+
     private final CompanionInventory backpack = new CompanionInventory();
+    private final CompanionBehaviorConfig behaviors = new CompanionBehaviorConfig();
     private final SurvivalReflexController survivalReflexes = new SurvivalReflexController(this);
+    private final Map<String, BlockPos> savedPlaces = new LinkedHashMap<>();
+    private final Deque<String> recentReflexes = new ArrayDeque<>();
+    private final Deque<QueuedStep> stepQueue = new ArrayDeque<>();
 
     private String ownerName = "";
     private String targetPlayerName = "";
     private String lookTargetName = "";
     private String attackTargetFilter = "";
     private String lastGatheredQuery = "";
+    private String lastActionResult = "";
+    private BlockPos gotoPos;
+    private String gotoLabel = "";
     private CompanionGatherGoal.GatherTask gatherTask;
     private CompanionCraftGoal.CraftTask craftTask;
     private CompanionChestGoal.ChestTask chestTask;
@@ -203,13 +223,19 @@ public class CompanionEntity extends PathfinderMob {
         }
         BlockPos feet = this.blockPosition();
         Direction facing = this.getDirection();
-        BlockPos[] candidates = {feet, feet.relative(facing)};
+        BlockPos[] candidates = {feet, feet.relative(facing), feet.above(), feet.relative(facing).above()};
         for (BlockPos pos : candidates) {
             BlockState state = level.getBlockState(pos);
             if (state.getBlock() instanceof FenceGateBlock && !state.getValue(FenceGateBlock.OPEN)) {
                 level.setBlockAndUpdate(pos, state.setValue(FenceGateBlock.OPEN, true));
                 this.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
                 this.playSound(SoundEvents.FENCE_GATE_OPEN, 0.7F, 1.0F);
+                return;
+            }
+            if (state.getBlock() instanceof TrapDoorBlock && !state.getValue(TrapDoorBlock.OPEN)) {
+                level.setBlockAndUpdate(pos, state.setValue(TrapDoorBlock.OPEN, true));
+                this.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
+                this.playSound(SoundEvents.WOODEN_TRAPDOOR_OPEN, 0.65F, 1.0F);
                 return;
             }
         }
@@ -458,6 +484,127 @@ public class CompanionEntity extends PathfinderMob {
         this.farmTask = null;
     }
 
+    public CompanionBehaviorConfig getBehaviors() {
+        return behaviors;
+    }
+
+    public BlockPos getGotoPos() {
+        return gotoPos;
+    }
+
+    public String getGotoLabel() {
+        return gotoLabel;
+    }
+
+    public void startGotoTask(BlockPos destination, String label) {
+        this.gotoPos = destination != null ? destination.immutable() : null;
+        this.gotoLabel = label == null ? "" : label.trim();
+        if (this.gotoPos != null) {
+            this.setMode(CompanionMode.GOTO);
+        }
+    }
+
+    public void clearGotoTask() {
+        this.gotoPos = null;
+        this.gotoLabel = "";
+    }
+
+    public void rememberPlace(String rawName, BlockPos pos) {
+        if (rawName == null || rawName.isBlank() || pos == null) {
+            return;
+        }
+        String key = normalizePlaceName(rawName);
+        if (key.isEmpty()) return;
+        if (!savedPlaces.containsKey(key) && savedPlaces.size() >= MAX_SAVED_PLACES) {
+            String oldest = savedPlaces.keySet().iterator().next();
+            savedPlaces.remove(oldest);
+        }
+        savedPlaces.put(key, pos.immutable());
+        notifyStatusChanged();
+    }
+
+    public Optional<BlockPos> recallPlace(String rawName) {
+        if (rawName == null || rawName.isBlank()) {
+            return Optional.empty();
+        }
+        String key = normalizePlaceName(rawName);
+        if ("home".equals(key) && !savedPlaces.containsKey("home")) {
+            return Optional.of(getHomePos());
+        }
+        if (("death".equals(key) || "last_death".equals(key)) && lastDeathPos != null) {
+            return Optional.of(lastDeathPos);
+        }
+        return Optional.ofNullable(savedPlaces.get(key));
+    }
+
+    public List<String> getSavedPlaceNames() {
+        return new ArrayList<>(savedPlaces.keySet());
+    }
+
+    public static String normalizePlaceName(String raw) {
+        return raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("[^a-z0-9_\\s-]", "")
+                .replace('-', '_')
+                .replaceAll("\\s+", "_");
+    }
+
+    public void recordActionResult(String summary) {
+        if (summary == null || summary.isBlank()) return;
+        String clean = summary.trim();
+        this.lastActionResult = clean.length() > 160 ? clean.substring(0, 160) : clean;
+        notifyStatusChanged();
+    }
+
+    public String getLastActionResult() {
+        return lastActionResult;
+    }
+
+    public void recordReflex(String note) {
+        if (note == null || note.isBlank()) return;
+        String clean = note.trim();
+        if (!recentReflexes.isEmpty() && recentReflexes.peekLast().equals(clean)) {
+            return;
+        }
+        while (recentReflexes.size() >= MAX_RECENT_REFLEXES) {
+            recentReflexes.removeFirst();
+        }
+        recentReflexes.addLast(clean);
+    }
+
+    public List<String> getRecentReflexes() {
+        return new ArrayList<>(recentReflexes);
+    }
+
+    public void enqueueSteps(List<QueuedStep> steps) {
+        stepQueue.clear();
+        if (steps == null) return;
+        for (QueuedStep step : steps) {
+            if (stepQueue.size() >= MAX_QUEUED_STEPS) break;
+            if (step != null && step.action() != null && !step.action().isBlank()) {
+                stepQueue.addLast(step);
+            }
+        }
+    }
+
+    public QueuedStep pollNextQueuedStep() {
+        return stepQueue.pollFirst();
+    }
+
+    public boolean hasQueuedSteps() {
+        return !stepQueue.isEmpty();
+    }
+
+    public void clearStepQueue() {
+        stepQueue.clear();
+    }
+
+    public boolean isBusyWithTask() {
+        CompanionMode m = getMode();
+        return m == CompanionMode.MINE || m == CompanionMode.CRAFT || m == CompanionMode.CHEST
+                || m == CompanionMode.SMELT || m == CompanionMode.DIG || m == CompanionMode.FARM
+                || m == CompanionMode.GOTO || m == CompanionMode.RECOVER;
+    }
+
     public CompanionGatherGoal.GatherTask pollPendingFollowUpGather() {
         CompanionGatherGoal.GatherTask next = this.pendingFollowUpGather;
         this.pendingFollowUpGather = null;
@@ -527,6 +674,10 @@ public class CompanionEntity extends PathfinderMob {
         }
         if (safeMode != CompanionMode.FARM) {
             this.farmTask = null;
+        }
+        if (safeMode != CompanionMode.GOTO) {
+            this.gotoPos = null;
+            this.gotoLabel = "";
         }
         if (safeMode != CompanionMode.MINE && safeMode != CompanionMode.CRAFT) {
             clearPendingFollowUps();
@@ -662,6 +813,19 @@ public class CompanionEntity extends PathfinderMob {
         map.put("offhand", CompanionInventory.getItemId(getItemBySlot(EquipmentSlot.OFFHAND)));
         map.put("inventory", backpack.summarize());
         map.put("surroundings", WorldScanner.scan(this));
+        if (!lastActionResult.isEmpty()) {
+            map.put("last_action_result", lastActionResult);
+        }
+        if (!recentReflexes.isEmpty()) {
+            map.put("recent_reflexes", getRecentReflexes());
+        }
+        if (!savedPlaces.isEmpty()) {
+            map.put("saved_places", getSavedPlaceNames());
+        }
+        Map<String, Boolean> behaviorOverrides = behaviors.nonDefaultSummary();
+        if (!behaviorOverrides.isEmpty()) {
+            map.put("behaviors", behaviorOverrides);
+        }
         return map;
     }
 
@@ -673,6 +837,15 @@ public class CompanionEntity extends PathfinderMob {
         output.putString("TwilightMode", getMode().getWireName());
         output.putBoolean("TwilightSitting", isSitting());
         output.putInt("TwilightHunger", hunger);
+        if (!savedPlaces.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<String, BlockPos> e : savedPlaces.entrySet()) {
+                if (!sb.isEmpty()) sb.append(';');
+                BlockPos p = e.getValue();
+                sb.append(e.getKey()).append('=').append(p.getX()).append(',').append(p.getY()).append(',').append(p.getZ());
+            }
+            output.putString("TwilightSavedPlaces", sb.toString());
+        }
     }
 
     @Override
@@ -684,6 +857,22 @@ public class CompanionEntity extends PathfinderMob {
         this.setMode(CompanionMode.fromWireName(input.getStringOr("TwilightMode", "idle")));
         this.setSitting(input.getBooleanOr("TwilightSitting", false));
         this.setHunger(input.getIntOr("TwilightHunger", MAX_HUNGER));
+        String encodedPlaces = input.getStringOr("TwilightSavedPlaces", "");
+        savedPlaces.clear();
+        if (!encodedPlaces.isBlank()) {
+            for (String entry : encodedPlaces.split(";")) {
+                String[] kv = entry.split("=");
+                if (kv.length != 2) continue;
+                String[] coords = kv[1].split(",");
+                if (coords.length != 3) continue;
+                try {
+                    savedPlaces.put(kv[0], new BlockPos(
+                            Integer.parseInt(coords[0]), Integer.parseInt(coords[1]), Integer.parseInt(coords[2])
+                    ));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
     }
 
     @Override

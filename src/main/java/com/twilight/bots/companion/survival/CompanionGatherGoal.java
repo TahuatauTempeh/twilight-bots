@@ -58,6 +58,8 @@ public final class CompanionGatherGoal extends Goal {
     private BlockPos treeBasePos;
     private boolean startedSingleTree = false;
     private boolean minedAnyBlock = false;
+    private int minedCount = 0;
+    private String lastTaskQuery = "";
     private int breakTimer = 0;
     private int currentBreakDuration = 14;
     private int navCooldown = 0;
@@ -91,6 +93,8 @@ public final class CompanionGatherGoal extends Goal {
         activeTreeQueue.clear();
         startedSingleTree = false;
         minedAnyBlock = false;
+        minedCount = 0;
+        lastTaskQuery = "";
         breakTimer = 0;
         currentBreakDuration = 14;
         stuckTicks = 0;
@@ -159,11 +163,13 @@ public final class CompanionGatherGoal extends Goal {
             lastCheckPos = companion.position();
             if (currentTarget == null) {
                 if (!minedAnyBlock) {
+                    companion.recordActionResult("mine " + normalizedQuery + " FAILED: none nearby");
                     companion.sayInChat("couldn't find any " + normalizedQuery.replace('_', ' ') + " nearby.");
                 }
                 finishGathering();
                 return;
             }
+            lastTaskQuery = normalizedQuery;
             BlockState targetState = level.getBlockState(currentTarget);
             EquipmentSelector.equipBestToolForBlock(companion, targetState);
             currentBreakDuration = BlockInteractionHelper.computeBreakTicks(
@@ -211,7 +217,8 @@ public final class CompanionGatherGoal extends Goal {
                         companion.decrementGatherTask();
                         companion.setLastGatheredQuery(normalizedQuery);
                         minedAnyBlock = true;
-                        if (!isLogQuery(normalizedQuery)) {
+                        minedCount++;
+                        if (!isLogQuery(normalizedQuery) && companion.getBehaviors().isAutoTorch()) {
                             BasicCrafter.tryPlaceTorchIfDark(level, companion);
                         }
                     }
@@ -368,10 +375,15 @@ public final class CompanionGatherGoal extends Goal {
         if (treeBasePos != null && companion.level() instanceof ServerLevel level) {
             BasicCrafter.tryReplantSapling(level, companion, treeBasePos);
         }
+        if (minedCount > 0 && !lastTaskQuery.isEmpty()) {
+            companion.recordActionResult("mined " + minedCount + " " + lastTaskQuery);
+        }
         treeBasePos = null;
         activeTreeQueue.clear();
         startedSingleTree = false;
         minedAnyBlock = false;
+        minedCount = 0;
+        lastTaskQuery = "";
         companion.clearGatherTask();
         CompanionCraftGoal.CraftTask nextCraft = companion.pollPendingFollowUpCraft();
         if (nextCraft != null) {
@@ -548,7 +560,11 @@ public final class CompanionGatherGoal extends Goal {
         }
         // Mining natural stone drops cobblestone in vanilla Minecraft!
         if ("cobblestone".equals(normalizedQuery)) {
-            return "cobblestone".equals(blockPath) || "stone".equals(blockPath);
+            return "cobblestone".equals(blockPath) || "stone".equals(blockPath) || "deepslate".equals(blockPath);
+        }
+        // Automatically match deepslate_*_ore variants (e.g. "iron_ore" matches "deepslate_iron_ore")!
+        if (normalizedQuery.endsWith("_ore") && blockPath.equals("deepslate_" + normalizedQuery)) {
+            return true;
         }
         return blockPath.equals(normalizedQuery)
                 || (fullId != null && fullId.equals(normalizedQuery))

@@ -185,6 +185,7 @@ public final class TwilightBotsMod implements ModInitializer {
         if (tickCounter >= PERIODIC_CHECK_INTERVAL_TICKS) {
             tickCounter = 0;
             companionManager.tickPendingRespawns(server);
+            companionManager.tickQueuedSteps(server);
             statusSnapshot.updateFromServer(server, companionManager);
             checkHostModeChange(server);
             eventBridge.pollEnvironmentTransitions(server);

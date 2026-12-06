@@ -160,9 +160,15 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 | `pillar` | `"1"` | Jump-places a solid block (`dirt`, `cobblestone`, `*_planks`, `*_log`, or fallback block) under feet |
 | `store` (`deposit`) | `"all"` or `"cobblestone 64"` | Walks to nearest chest/barrel and deposits matching items |
 | `take` (`grab`) | `"food"` or `"pickaxe 1"` | Walks to nearest chest/barrel and retrieves matching items |
-| `smelt` (`cook`) | `"iron"` or `"beef"` | Uses nearest furnace (or crafts & places one from 8 cobblestone), loads fuel, smelts via live `RecipeType.SMELTING`, and collects results |
-| `dig` (`tunnel`, `clear`) | `"tunnel 6"` or `"clear"` | Digs a 2-high tunnel or clears a 3x3x2 area safely (avoids fluids, auto-torches when dark) |
+| `view_chest` (`chest`) | `""` | Inspects nearest chest/barrel and reports its contents |
+| `smelt` (`cook`) | `"iron"` or `"beef"` | Uses nearest furnace (or crafts & places one from 8 cobblestone), loads fuel, smelts via live `RecipeType.SMELTING`, collects results, and reclaims temporary field furnaces |
+| `dig` (`tunnel`, `clear`) | `"tunnel 6"`, `"down 5"`, or `"clear 5 5"` | Digs a 2-high tunnel, safe downward staircase (3-block lava/drop check), or NxM cleared area |
+| `surface` | `""` | Step-digs safely upward out of caves until seeing open sky |
 | `farm` (`harvest`) | `"all"` or `"wheat"` | Harvests nearby mature crops and replants them automatically |
+| `remember` (`mark`) | `"base"` or `"mine"` | Saves current coordinates as a persistent named location (up to 16 per world) |
+| `goto` | `"base"` or `"100 64 -20"` | Navigates back to a remembered place or explicit coordinates |
+| `behavior` (`mode_flag`) | `"self_defense off"` or `"cowardice on"` | Toggles 0-token reflexes (`self_defense`, `cowardice`, `auto_torch`, `auto_pickup`, `auto_sleep`, `auto_hunt`) |
+| `chain` | `"mine oak_log 4; craft wooden_pickaxe"` | Queues up to 5 sequential actions executed natively in Java (0 extra LLM calls) |
 | `hunt` | `""` | Hunts nearby passive animals for food (only runs autonomously if starving with 0 food) |
 | `recover` | `""` | Walks back to the companion's last death coordinates (jump-pillars out of pits if stuck) |
 | `inventory` (`inv`) | `""` | Emits backpack item counts |

@@ -10,6 +10,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.util.DefaultRandomPos;
+import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
@@ -72,13 +73,27 @@ public final class CompanionSurvivalGoal extends Goal {
         double scanRange = (mode == CompanionMode.GUARD || mode == CompanionMode.ATTACK)
                 ? GUARD_RANGE
                 : SELF_DEFENSE_RANGE;
-        activeHostile = findThreat(level, scanRange);
-        if (activeHostile != null) {
-            return true;
+        boolean explicitCombat = (mode == CompanionMode.GUARD || mode == CompanionMode.ATTACK);
+        boolean shouldCheckMobs = explicitCombat
+                || companion.getBehaviors().isSelfDefense()
+                || companion.getBehaviors().isCowardice();
+
+        // Catch-up pause (Mindcraft followPlayer): skip non-lethal combat when >20b behind player
+        if (!explicitCombat && (mode == CompanionMode.FOLLOW || mode == CompanionMode.COME)
+                && isFarBehindTargetPlayer(level, 20.0)) {
+            shouldCheckMobs = false;
+        }
+
+        if (shouldCheckMobs) {
+            activeHostile = findThreat(level, scanRange, explicitCombat);
+            if (activeHostile != null) {
+                return true;
+            }
         }
 
         // Autonomous bed rest at night or thunderstorm when roaming safely near an unoccupied bed
-        if (mode == CompanionMode.ROAM && canSleepNow(level) && !companion.isSitting()) {
+        if (mode == CompanionMode.ROAM && companion.getBehaviors().isAutoSleep()
+                && canSleepNow(level) && !companion.isSitting()) {
             targetBedPos = findNearestBed(level, companion.blockPosition());
             return targetBedPos != null && isBedSafeFromMonsters(level, targetBedPos);
         }
@@ -132,7 +147,9 @@ public final class CompanionSurvivalGoal extends Goal {
         }
 
         if (activeHostile != null && activeHostile.isAlive()) {
-            if (companion.getHealth() <= SurvivalReflexController.LOW_HEALTH_THRESHOLD) {
+            boolean cowardiceMode = companion.getBehaviors().isCowardice()
+                    && companion.getMode() != CompanionMode.ATTACK;
+            if (cowardiceMode || companion.getHealth() <= SurvivalReflexController.LOW_HEALTH_THRESHOLD) {
                 tickFlee(activeHostile);
             } else {
                 tickFight(level, activeHostile);
@@ -167,13 +184,14 @@ public final class CompanionSurvivalGoal extends Goal {
             EquipmentSelector.equipBestRangedWeapon(companion);
             boolean canSee = companion.getSensing().hasLineOfSight(target);
             if (distSq <= RANGED_MAX_DIST_SQ && canSee) {
-                if (distSq < 16.0 && !hasMelee && navCooldown <= 0) {
+                boolean tooClose = (target instanceof Creeper && distSq < 36.0) || (distSq < 16.0 && !hasMelee);
+                if (tooClose && navCooldown <= 0) {
                     Vec3 away = DefaultRandomPos.getPosAway(companion, 8, 3, target.position());
                     if (away != null) {
-                        companion.getNavigation().moveTo(away.x, away.y, away.z, 1.15);
+                        companion.getNavigation().moveTo(away.x, away.y, away.z, 1.2);
                     }
-                    navCooldown = 14;
-                } else {
+                    navCooldown = 12;
+                } else if (!tooClose) {
                     companion.getNavigation().stop();
                 }
                 if (attackCooldown <= 0) {
@@ -184,6 +202,13 @@ public final class CompanionSurvivalGoal extends Goal {
                 companion.getNavigation().moveTo(target, 1.15);
                 navCooldown = 10;
             }
+            return;
+        }
+
+        // Creeper safety kiting: never hug a swelling creeper in melee!
+        if (target instanceof Creeper && distSq < 16.0) {
+            tickFlee(target);
+            companion.recordReflex("kited creeper");
             return;
         }
 
@@ -198,6 +223,7 @@ public final class CompanionSurvivalGoal extends Goal {
             if (attackCooldown <= 0) {
                 companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
                 companion.doHurtTarget(level, target);
+                companion.recordReflex("fought " + BuiltInRegistries.ENTITY_TYPE.getKey(target.getType()).getPath());
                 attackCooldown = ATTACK_COOLDOWN_TICKS;
             }
         } else if (navCooldown <= 0) {
@@ -267,7 +293,7 @@ public final class CompanionSurvivalGoal extends Goal {
         return level.getEntitiesOfClass(Monster.class, monsterBox, LivingEntity::isAlive).isEmpty();
     }
 
-    private LivingEntity findThreat(ServerLevel level, double range) {
+    private LivingEntity findThreat(ServerLevel level, double range, boolean explicitCombat) {
         LivingEntity lastHurtBy = companion.getLastHurtByMob();
         // NEVER retaliate against players or other companions (zero friendly fire!)
         if (lastHurtBy instanceof Monster && lastHurtBy.isAlive()
@@ -279,11 +305,34 @@ public final class CompanionSurvivalGoal extends Goal {
         List<Monster> monsters = level.getEntitiesOfClass(
                 Monster.class,
                 companion.getBoundingBox().inflate(range, 6.0, range),
-                monster -> monster.isAlive() && matchesMobFilter(monster, filter)
+                monster -> monster.isAlive()
+                        && matchesMobFilter(monster, filter)
+                        // Never provoke neutral Endermen unless explicitly ordered to attack them!
+                        && (explicitCombat || !isEnderman(monster))
         );
         return monsters.stream()
                 .min(Comparator.comparingDouble(companion::distanceToSqr))
                 .orElse(null);
+    }
+
+    private boolean isFarBehindTargetPlayer(ServerLevel level, double threshold) {
+        String targetName = companion.getTargetPlayerName();
+        if (targetName == null || targetName.isBlank()) {
+            targetName = companion.getOwnerName();
+        }
+        if (targetName == null || targetName.isBlank()) {
+            return false;
+        }
+        for (var player : level.players()) {
+            if (player.getName().getString().equalsIgnoreCase(targetName)) {
+                return companion.distanceToSqr(player) > threshold * threshold;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isEnderman(LivingEntity entity) {
+        return "enderman".equals(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getPath().toLowerCase());
     }
 
     private static boolean matchesMobFilter(LivingEntity entity, String filter) {

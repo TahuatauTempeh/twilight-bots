@@ -18,6 +18,7 @@ public enum CompanionMode {
     SMELT("smelt"),
     DIG("dig"),
     FARM("farm"),
+    GOTO("goto"),
     SLEEP("sleep"),
     RECOVER("recover"),
     HUNT("hunt");
