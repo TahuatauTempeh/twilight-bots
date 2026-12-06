@@ -153,9 +153,10 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 | `armor` (`equip`) | `""` | Equips best armor, weapon, and shield from backpack |
 | `unarmor` | `""` | Moves equipped armor/offhand back into backpack |
 | `sleep` | `""` | Walks to nearest bed and sleeps (auto-runs at night while roaming) |
-| `mine` (`gather`) | `"oak_log 8"` or `"8 oak_log"` | Finds lowest reachable matching blocks, clears leaves, jump-pillars if high, gathers up to 64 |
-| `craft` | `"wooden_sword"` or `""` | Crafts basic tools/planks/sticks/torches/furnace from backpack (empty = auto-craft missing tools) |
-| `hunt` | `""` | Hunts nearby passive animals for food (auto-runs when hungry with 0 food) |
+| `mine` (`gather`) | `"oak_log 8"` or `"tree 6"` | Strict whole-token matching + whole-tree flood-fill (never leaves floating trees or mines phantom blocks) |
+| `craft` | `"wooden_sword"` or `"planks 2"` | 2x2 recipes craft in-hand; 3x3 recipes walk to or place a real `crafting_table` block first! |
+| `place` | `"crafting_table"` or `"cobblestone"` | Places a matching block from the companion's backpack onto solid ground nearby |
+| `hunt` | `""` | Hunts nearby passive animals for food (only runs autonomously if starving with 0 food) |
 | `recover` | `""` | Walks back to the companion's last death coordinates (jump-pillars out of pits if stuck) |
 | `inventory` (`inv`) | `""` | Emits backpack item counts |
 | `drop` | `"all"` or `"oak_log 4"` | Drops matching items onto the ground |
