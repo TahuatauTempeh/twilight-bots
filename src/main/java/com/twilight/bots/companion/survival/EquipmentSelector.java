@@ -71,6 +71,78 @@ public final class EquipmentSelector {
         return true;
     }
 
+    public static boolean hasPickaxe(CompanionEntity companion) {
+        if (isPickaxe(companion.getItemBySlot(EquipmentSlot.MAINHAND))) {
+            return true;
+        }
+        SimpleContainer container = companion.getBackpack().getContainer();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            if (isPickaxe(container.getItem(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean equipBestToolForBlock(CompanionEntity companion, String normalizedBlockQuery) {
+        if (normalizedBlockQuery == null || normalizedBlockQuery.isEmpty()) {
+            return false;
+        }
+        String toolSuffix;
+        if (CompanionGatherGoal.isLogQuery(normalizedBlockQuery)) {
+            toolSuffix = "_axe";
+        } else if (normalizedBlockQuery.contains("dirt") || normalizedBlockQuery.contains("sand")
+                || normalizedBlockQuery.contains("gravel") || normalizedBlockQuery.contains("clay")) {
+            toolSuffix = "_shovel";
+        } else {
+            toolSuffix = "_pickaxe";
+        }
+        return equipBestBySuffix(companion, toolSuffix);
+    }
+
+    private static boolean equipBestBySuffix(CompanionEntity companion, String suffix) {
+        SimpleContainer container = companion.getBackpack().getContainer();
+        ItemStack current = companion.getItemBySlot(EquipmentSlot.MAINHAND);
+        int bestScore = scoreToolBySuffix(current, suffix);
+        int bestIndex = -1;
+
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack candidate = container.getItem(i);
+            int score = scoreToolBySuffix(candidate, suffix);
+            if (score > bestScore) {
+                bestScore = score;
+                bestIndex = i;
+            }
+        }
+        if (bestIndex < 0) {
+            return bestScore > 0;
+        }
+        ItemStack chosen = container.removeItem(bestIndex, 1);
+        if (!current.isEmpty()) {
+            companion.getBackpack().addItem(current);
+        }
+        companion.setItemSlot(EquipmentSlot.MAINHAND, chosen);
+        return true;
+    }
+
+    private static int scoreToolBySuffix(ItemStack stack, String suffix) {
+        if (stack == null || stack.isEmpty()) {
+            return 0;
+        }
+        String id = CompanionInventory.getItemId(stack).toLowerCase();
+        if (!id.endsWith(suffix)) {
+            return 0;
+        }
+        return 10 + scoreMaterialTier(id);
+    }
+
+    private static boolean isPickaxe(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        return CompanionInventory.getItemId(stack).toLowerCase().endsWith("_pickaxe");
+    }
+
     private static boolean equipBestArmorForSlot(CompanionEntity companion, EquipmentSlot targetSlot) {
         SimpleContainer container = companion.getBackpack().getContainer();
         ItemStack current = companion.getItemBySlot(targetSlot);

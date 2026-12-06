@@ -5,6 +5,7 @@ import com.twilight.bots.companion.survival.CompanionCraftGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.CompanionSurvivalGoal;
 import com.twilight.bots.companion.survival.EquipmentSelector;
+import com.twilight.bots.companion.survival.GatherHint;
 import com.twilight.bots.companion.survival.SurvivalReflexController;
 import com.twilight.bots.companion.survival.WorldScanner;
 import net.minecraft.core.BlockPos;
@@ -30,6 +31,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -61,6 +63,8 @@ public class CompanionEntity extends PathfinderMob {
     private String attackTargetFilter = "";
     private CompanionGatherGoal.GatherTask gatherTask;
     private CompanionCraftGoal.CraftTask craftTask;
+    private CompanionGatherGoal.GatherTask pendingFollowUpGather;
+    private CompanionCraftGoal.CraftTask pendingFollowUpCraft;
     private BlockPos homePos;
     private BlockPos lastDeathPos;
     private int hunger = MAX_HUNGER;
@@ -137,7 +141,7 @@ public class CompanionEntity extends PathfinderMob {
     private void pickupNearbyItems() {
         List<ItemEntity> nearby = this.level().getEntitiesOfClass(
                 ItemEntity.class,
-                this.getBoundingBox().inflate(1.5, 0.75, 1.5),
+                this.getBoundingBox().inflate(2.5, 1.25, 2.5),
                 item -> item.isAlive() && !item.hasPickUpDelay() && !item.getItem().isEmpty()
         );
         boolean pickedAny = false;
@@ -228,7 +232,28 @@ public class CompanionEntity extends PathfinderMob {
     }
 
     public void startGatherTask(String blockQuery, int count) {
-        this.gatherTask = new CompanionGatherGoal.GatherTask(blockQuery, Math.max(1, count));
+        startGatherTask(blockQuery, count, false, GatherHint.NONE, null);
+    }
+
+    public void startGatherTask(
+            String blockQuery,
+            int count,
+            boolean singleTreeMode,
+            GatherHint hint,
+            Vec3 focusPoint
+    ) {
+        startGatherTask(new CompanionGatherGoal.GatherTask(
+                blockQuery,
+                Math.max(1, count),
+                singleTreeMode,
+                hint != null ? hint : GatherHint.NONE,
+                focusPoint,
+                false
+        ));
+    }
+
+    public void startGatherTask(CompanionGatherGoal.GatherTask task) {
+        this.gatherTask = task;
         this.setMode(CompanionMode.MINE);
     }
 
@@ -247,12 +272,41 @@ public class CompanionEntity extends PathfinderMob {
     }
 
     public void startCraftTask(String itemQuery, int count) {
-        this.craftTask = new CompanionCraftGoal.CraftTask(itemQuery, Math.max(1, count));
+        startCraftTask(new CompanionCraftGoal.CraftTask(itemQuery, Math.max(1, count), false));
+    }
+
+    public void startCraftTask(CompanionCraftGoal.CraftTask task) {
+        this.craftTask = task;
         this.setMode(CompanionMode.CRAFT);
     }
 
     public void clearCraftTask() {
         this.craftTask = null;
+    }
+
+    public CompanionGatherGoal.GatherTask pollPendingFollowUpGather() {
+        CompanionGatherGoal.GatherTask next = this.pendingFollowUpGather;
+        this.pendingFollowUpGather = null;
+        return next;
+    }
+
+    public void setPendingFollowUpGather(CompanionGatherGoal.GatherTask task) {
+        this.pendingFollowUpGather = task;
+    }
+
+    public CompanionCraftGoal.CraftTask pollPendingFollowUpCraft() {
+        CompanionCraftGoal.CraftTask next = this.pendingFollowUpCraft;
+        this.pendingFollowUpCraft = null;
+        return next;
+    }
+
+    public void setPendingFollowUpCraft(CompanionCraftGoal.CraftTask task) {
+        this.pendingFollowUpCraft = task;
+    }
+
+    public void clearPendingFollowUps() {
+        this.pendingFollowUpGather = null;
+        this.pendingFollowUpCraft = null;
     }
 
     public BlockPos getHomePos() {
@@ -287,6 +341,9 @@ public class CompanionEntity extends PathfinderMob {
         }
         if (safeMode != CompanionMode.CRAFT) {
             this.craftTask = null;
+        }
+        if (safeMode != CompanionMode.MINE && safeMode != CompanionMode.CRAFT) {
+            clearPendingFollowUps();
         }
     }
 

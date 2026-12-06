@@ -153,8 +153,8 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 | `armor` (`equip`) | `""` | Equips best armor, weapon, and shield from backpack |
 | `unarmor` | `""` | Moves equipped armor/offhand back into backpack |
 | `sleep` | `""` | Walks to nearest bed and sleeps (auto-runs at night while roaming) |
-| `mine` (`gather`) | `"oak_log 8"` or `"tree 6"` | Strict whole-token matching + whole-tree flood-fill (never leaves floating trees or mines phantom blocks) |
-| `craft` | `"wooden_sword"` or `"bucket"` | Queries Minecraft's live `RecipeManager` (ALL 1,000+ vanilla & modded recipes!): 2x2 crafts in-hand, 3x3 uses or places a real `crafting_table` first! |
+| `mine` (`gather`) | `"oak_log 8"` or `"cobblestone 8"` | Strict whole-token matching, whole-tree flood-fill, single-tree mode (`"mine a tree"`), spatial targeting (`by the water/beach`, `in front of me/you`), natural `stone` -> `cobblestone` matching, real tool-based drops (`Block.dropResources`), and auto-preparing a pickaxe/wood when needed! |
+| `craft` | `"wooden_sword"` or `"bucket"` | Queries Minecraft's live `RecipeManager` (ALL 1,000+ vanilla & modded recipes!): 2x2 crafts in-hand, 3x3 uses or places a real `crafting_table` first (and chops 1 tree first if out of wood)! |
 | `recipe` | `"piston"` or `"cake"` | Looks up the exact grid size, crafting-table requirement, and ingredients straight from Minecraft's live `RecipeManager` |
 | `place` | `"crafting_table"` or `"cobblestone"` | Places a matching block from the companion's backpack onto solid ground nearby |
 | `hunt` | `""` | Hunts nearby passive animals for food (only runs autonomously if starving with 0 food) |
