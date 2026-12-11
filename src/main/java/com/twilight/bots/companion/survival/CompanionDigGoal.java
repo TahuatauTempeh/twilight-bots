@@ -142,12 +142,9 @@ public final class CompanionDigGoal extends Goal {
             if (breakTimer >= currentBreakDuration) {
                 breakTimer = 0;
                 level.destroyBlockProgress(companion.getId(), currentTarget, -1);
-                BlockState state = level.getBlockState(currentTarget);
-                Block.dropResources(
-                        state, level, currentTarget,
-                        level.getBlockEntity(currentTarget), companion, companion.getMainHandItem()
+                BlockInteractionHelper.breakAndCollectBlock(
+                        level, companion, currentTarget, companion.getMainHandItem()
                 );
-                level.destroyBlock(currentTarget, false, companion, 512);
                 if (companion.getBehaviors().isAutoTorch()) {
                     BasicCrafter.tryPlaceTorchIfDark(level, companion);
                 }
@@ -183,7 +180,9 @@ public final class CompanionDigGoal extends Goal {
         Direction forward = task.direction() != null && task.direction().getAxis().isHorizontal()
                 ? task.direction()
                 : companion.getDirection();
-        int len = Math.max(2, Math.min(12, task.length()));
+        int len = task.style() == DigStyle.SURFACE
+                ? Math.max(12, Math.min(48, task.length()))
+                : Math.max(2, Math.min(12, task.length()));
 
         if (task.style() == DigStyle.TUNNEL) {
             for (int step = 1; step <= len; step++) {
@@ -200,9 +199,11 @@ public final class CompanionDigGoal extends Goal {
                 queue.addLast(base);
             }
         } else if (task.style() == DigStyle.SURFACE) {
-            // Safe upward staircase toward sky!
-            for (int step = 1; step <= Math.max(8, len); step++) {
+            // Safe upward staircase toward sky! Clear overhead above starting feet first so head never hits rock.
+            queue.addLast(start.above(2));
+            for (int step = 1; step <= Math.max(12, len); step++) {
                 BlockPos base = start.relative(forward, step).above(step);
+                queue.addLast(base.above(2));
                 queue.addLast(base.above());
                 queue.addLast(base);
                 queue.addLast(start.relative(forward, step).above(step - 1));
@@ -258,8 +259,12 @@ public final class CompanionDigGoal extends Goal {
     }
 
     private void finish() {
+        DigTask done = companion.getDigTask();
         companion.clearDigTask();
         companion.setMode(CompanionMode.ROAM);
+        if (done != null) {
+            companion.recordActionResult("finished digging " + done.style().name().toLowerCase());
+        }
         companion.notifyStatusChanged();
     }
 }

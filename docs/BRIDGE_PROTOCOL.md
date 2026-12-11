@@ -158,18 +158,20 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 | `recipe` | `"piston"` or `"cake"` | Looks up the exact grid size, crafting-table requirement, and ingredients straight from Minecraft's live `RecipeManager` |
 | `place` | `"crafting_table"` or `"logs 4"` | Places 1–16 matching blocks from backpack on solid ground nearby (handles plurals & `"blocks"`) |
 | `pillar` | `"1"` | Jump-places a solid block (`dirt`, `cobblestone`, `*_planks`, `*_log`, or fallback block) under feet |
-| `store` (`deposit`) | `"all"` or `"cobblestone 64"` | Walks to nearest chest/barrel and deposits matching items |
-| `take` (`grab`) | `"food"` or `"pickaxe 1"` | Walks to nearest chest/barrel and retrieves matching items |
-| `view_chest` (`chest`) | `""` | Inspects nearest chest/barrel and reports its contents |
+| `store` (`deposit`) | `"all"`, `"iron 64 @ore"`, or `"all @here"` | Walks to nearest or designated chest/barrel (`@<label>`, `@here`, `@x,y,z`, or anvil-named container) and deposits matching items |
+| `take` (`grab`) | `"food"`, `"coal 8 @fuel"` | Walks to nearest or designated chest/barrel and retrieves matching items |
+| `view_chest` (`chest`) | `""` or `"@ore"` | Inspects nearest or designated chest/barrel and reports its contents |
+| `setchest` (`mark_chest`, `save_chest`) | `"ores"` or `"food"` | Marks the nearest chest/barrel to the owner/companion as a persistent named storage target |
 | `smelt` (`cook`) | `"iron"` or `"beef"` | Uses nearest furnace (or crafts & places one from 8 cobblestone), loads fuel, smelts via live `RecipeType.SMELTING`, collects results, and reclaims temporary field furnaces |
 | `dig` (`tunnel`, `clear`) | `"tunnel 6"`, `"down 5"`, or `"clear 5 5"` | Digs a 2-high tunnel, safe downward staircase (3-block lava/drop check), or NxM cleared area |
-| `surface` | `""` | Step-digs safely upward out of caves until seeing open sky |
+| `surface` | `""` or `"32"` | Step-digs safely upward out of caves until seeing open sky (12–48 steps) |
 | `farm` (`harvest`) | `"all"` or `"wheat"` | Harvests nearby mature crops and replants them automatically |
 | `remember` (`mark`) | `"base"` or `"mine"` | Saves current coordinates as a persistent named location (up to 16 per world) |
 | `goto` | `"base"` or `"100 64 -20"` | Navigates back to a remembered place or explicit coordinates |
-| `behavior` (`mode_flag`) | `"self_defense off"` or `"cowardice on"` | Toggles 0-token reflexes (`self_defense`, `cowardice`, `auto_torch`, `auto_pickup`, `auto_sleep`, `auto_hunt`) |
+| `behavior` (`mode_flag`) | `"self_defense off"`, `"cowardice on"`, `"auto_progress on"` | Toggles 0-token reflexes (`self_defense`, `cowardice`, `auto_torch`, `auto_pickup`, `auto_sleep`, `auto_hunt`, `auto_progress`) |
+| `progress` (`auto_progress`) | `"on"`, `"off"`, or `""` (toggle) | Toggles 0-token autonomous survival progression & companion mutual-help (combat backup, sharing food/tools/materials, Y-level/sky-safe hunting) |
 | `chain` | `"mine oak_log 4; craft wooden_pickaxe"` | Queues up to 5 sequential actions executed natively in Java (0 extra LLM calls) |
-| `hunt` | `""` | Hunts nearby passive animals for food (only runs autonomously if starving with 0 food) |
+| `hunt` | `""` | Hunts nearby passive animals for food (surfaces first if underground at Y < 52 with no sky view) |
 | `recover` | `""` | Walks back to the companion's last death coordinates (jump-pillars out of pits if stuck) |
 | `inventory` (`inv`) | `""` | Emits backpack item counts |
 | `drop` | `"all"` or `"oak_log 4"` | Drops matching items onto the ground |
@@ -179,11 +181,15 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 ## 7. Owner-Only Invite UI & In-Game Commands (`/twilight`)
 
 When a bot has `"inviteOnly": true` in `config/twilight-bots.json`, it will **not** auto-join or spawn from external bridge commands until its configured `owner` invites it:
-- **Pause Menu (`Esc`):** Click **Twilight Bots** (top-right) to open the Invite / Dismiss menu.
-- **Keybind:** Press **`K`** in-game (configurable in Controls → *Twilight Bots*) to open the Invite menu directly.
+- **Pause Menu (`Esc`):** Click **Twilight Bots** (top-right) to open the Companion Dashboard (status inspector, equipment/backpack summary, quick actions, `TP`, Invite/Dismiss).
+- **Keybinds:**
+  - Press **`K`** in-game to open the Companion Dashboard directly.
+  - Press **`H`** in-game to toggle the corner Party Status HUD (skin portrait, HP/hunger bars, mode badge, held item).
+- **Per-World Persistence:** Companion inventories, armor, health, hunger, waypoints, behaviors, and last world/dimension coordinates are stored in `<world>/twilight-bots/<bot_id>.dat` so companions keep their state across dismiss/re-invite and world restarts.
 - **Chat Commands:**
   - `/twilight invite <bot_id>` (alias: `/twilight spawn <bot_id>`) — owner-only
   - `/twilight dismiss <bot_id>` (alias: `/twilight despawn <bot_id>`) — owner-only
+  - `/twilight tp <bot_id>` — owner-only teleport to companion's live (or last saved) position across dimensions
   - `/twilight list`
   - `/twilight world`
   - `/twilight action <bot_id> <action> [arg]`

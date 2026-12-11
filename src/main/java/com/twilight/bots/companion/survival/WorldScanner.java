@@ -17,28 +17,43 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Lightweight 0-lag environmental vision scanner for CompanionEntity.
- * Summarizes nearby trees/logs, useful stations (crafting table, furnace, bed, chest),
- * ores, players, animals, and monsters so the bot brain actually "sees" its surroundings.
+ * Lightweight 0-lag environmental vision scanner for CompanionEntity (with 8s per-bot cache).
  */
 public final class WorldScanner {
-    private static final int SCAN_RADIUS_XZ = 10;
-    private static final int SCAN_RADIUS_Y = 4;
+    private static final int SCAN_RADIUS_XZ = 7;
+    private static final int SCAN_RADIUS_Y = 3;
+    private static final long CACHE_TTL_MS = 8_000L;
     private static final List<String> QUICK_CRAFT_CHECKS = List.of(
             "crafting_table", "torch", "stick", "wooden_pickaxe", "stone_pickaxe",
             "wooden_sword", "stone_sword", "furnace", "chest", "bread"
     );
 
+    private record CachedScan(long timestampMs, Map<String, Object> data) {
+    }
+
+    private static final Map<UUID, CachedScan> SCAN_CACHE = new ConcurrentHashMap<>();
+
     private WorldScanner() {
     }
 
+    public static void clearCache() {
+        SCAN_CACHE.clear();
+    }
+
     public static Map<String, Object> scan(CompanionEntity companion) {
-        Map<String, Object> result = new LinkedHashMap<>();
         if (companion == null || !(companion.level() instanceof ServerLevel level)) {
-            return result;
+            return Map.of();
         }
+        long now = System.currentTimeMillis();
+        CachedScan cached = SCAN_CACHE.get(companion.getUUID());
+        if (cached != null && (now - cached.timestampMs()) < CACHE_TTL_MS) {
+            return cached.data();
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
 
         BlockPos origin = companion.blockPosition();
         result.put("time", level.isDarkOutside() ? "night" : "day");
@@ -125,7 +140,12 @@ public final class WorldScanner {
             result.put("craftable_now", craftableNow);
         }
 
-        return result;
+        Map<String, Object> immutable = Map.copyOf(result);
+        if (SCAN_CACHE.size() > 32) {
+            SCAN_CACHE.entrySet().removeIf(e -> (now - e.getValue().timestampMs()) > 60_000L);
+        }
+        SCAN_CACHE.put(companion.getUUID(), new CachedScan(now, immutable));
+        return immutable;
     }
 
     private static String classifyNotableBlock(BlockState state) {

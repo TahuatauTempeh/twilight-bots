@@ -1,6 +1,7 @@
 package com.twilight.bots.companion;
 
 import com.twilight.bots.companion.survival.MovementAssist;
+import com.twilight.bots.companion.survival.PathObstacleBreaker;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -28,6 +29,7 @@ public final class CompanionActionGoal extends Goal {
     private static final double TELEPORT_DIST_SQ = 1600.0;     // 40 blocks
 
     private final CompanionEntity companion;
+    private final PathObstacleBreaker obstacleBreaker = new PathObstacleBreaker();
     private int recalcCooldownTicks = 0;
     private int roamPauseTicks = 60;
     private int stuckTicks = 0;
@@ -57,6 +59,15 @@ public final class CompanionActionGoal extends Goal {
     }
 
     @Override
+    public void stop() {
+        if (companion.level() instanceof ServerLevel level) {
+            obstacleBreaker.reset(level, companion);
+        }
+        activelyFollowing = false;
+        stuckTicks = 0;
+    }
+
+    @Override
     public void tick() {
         if (!(companion.level() instanceof ServerLevel serverLevel)) {
             return;
@@ -70,6 +81,7 @@ public final class CompanionActionGoal extends Goal {
 
         CompanionMode mode = companion.getMode();
         if (companion.isSitting() || mode == CompanionMode.SIT || mode == CompanionMode.STAY || mode == CompanionMode.IDLE) {
+            obstacleBreaker.reset(serverLevel, companion);
             activelyFollowing = false;
             stuckTicks = 0;
             companion.setSprinting(false);
@@ -137,6 +149,12 @@ public final class CompanionActionGoal extends Goal {
         }
         activelyFollowing = true;
 
+        if (obstacleBreaker.isBreaking() && obstacleBreaker.tickBreakIfBlocked(level, companion, target.blockPosition())) {
+            stuckTicks = 0;
+            lastProgressPos = companion.position();
+            return;
+        }
+
         boolean shouldSprint = distSq > SPRINT_START_DIST_SQ && !companion.isInWater();
         companion.setSprinting(shouldSprint);
 
@@ -162,6 +180,11 @@ public final class CompanionActionGoal extends Goal {
             stuckTicks = 0;
             return;
         }
+        if (obstacleBreaker.isBreaking() && obstacleBreaker.tickBreakIfBlocked(level, companion, deathPos)) {
+            stuckTicks = 0;
+            lastProgressPos = companion.position();
+            return;
+        }
         if (recalcCooldownTicks <= 0) {
             companion.getNavigation().moveTo(deathPos.getX() + 0.5, deathPos.getY(), deathPos.getZ() + 0.5, WALK_SPEED);
             recalcCooldownTicks = 14;
@@ -184,8 +207,13 @@ public final class CompanionActionGoal extends Goal {
                     : companion.getGotoLabel();
             companion.recordActionResult("arrived at " + label);
             companion.clearGotoTask();
-            companion.setMode(CompanionMode.STAY);
+            companion.setMode(companion.isAutoProgress() ? CompanionMode.ROAM : CompanionMode.STAY);
             stuckTicks = 0;
+            return;
+        }
+        if (obstacleBreaker.isBreaking() && obstacleBreaker.tickBreakIfBlocked(level, companion, dest)) {
+            stuckTicks = 0;
+            lastProgressPos = companion.position();
             return;
         }
         boolean sprint = distSq > SPRINT_START_DIST_SQ && !companion.isInWater();
@@ -266,8 +294,12 @@ public final class CompanionActionGoal extends Goal {
         if (recalcCooldownTicks > 0) return false;
         List<ItemEntity> drops = level.getEntitiesOfClass(
                 ItemEntity.class,
-                companion.getBoundingBox().inflate(8.0, 3.0, 8.0),
-                item -> item.isAlive() && !item.hasPickUpDelay() && item.getAge() >= 40 && !item.getItem().isEmpty()
+                companion.getBoundingBox().inflate(9.0, 3.5, 9.0),
+                item -> item.isAlive()
+                        && !item.hasPickUpDelay()
+                        && item.getAge() >= 20
+                        && !item.getItem().isEmpty()
+                        && companion.getBackpack().getContainer().canAddItem(item.getItem())
         );
         ItemEntity nearest = drops.stream()
                 .min(Comparator.comparingDouble(companion::distanceToSqr))
@@ -293,27 +325,26 @@ public final class CompanionActionGoal extends Goal {
     }
 
     private void checkAndRecoverIfStuck(ServerLevel level, BlockPos goalPos) {
-        stuckTicks++;
-        if (stuckTicks < 25) {
+        stuckTicks += companion.getNavigation().isDone() ? 2 : 1;
+        if (stuckTicks < 20) {
             return;
         }
         stuckTicks = 0;
         Vec3 nowPos = companion.position();
-        if (MovementAssist.isStuck(lastProgressPos, nowPos)) {
+        if (MovementAssist.isStuck(lastProgressPos, nowPos) || companion.getNavigation().isDone()) {
             if (goalPos.getY() > companion.blockPosition().getY()) {
                 if (MovementAssist.tryPillarUp(level, companion)) {
                     lastProgressPos = companion.position();
                     return;
                 }
             }
-            Vec3 look = companion.getLookAngle();
-            BlockPos front = BlockPos.containing(
-                    companion.getX() + look.x,
-                    companion.getY() + 1.0,
-                    companion.getZ() + look.z
-            );
-            MovementAssist.tryClearSoftObstacle(level, companion, front);
+            if (obstacleBreaker.tickBreakIfBlocked(level, companion, goalPos)) {
+                lastProgressPos = nowPos;
+                return;
+            }
             companion.triggerJump();
+        } else {
+            obstacleBreaker.resetProgressCounter();
         }
         lastProgressPos = nowPos;
     }

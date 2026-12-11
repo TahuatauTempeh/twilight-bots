@@ -8,7 +8,9 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -27,7 +29,13 @@ public final class BridgeManager {
     private final List<BridgeTransport> transports = new CopyOnWriteArrayList<>();
     private final ConcurrentLinkedQueue<BridgeCommand> pendingCommands = new ConcurrentLinkedQueue<>();
     private final Deque<BridgeEvent> recentEvents = new ArrayDeque<>();
+    private final Deque<SequencedEvent> eventHistory = new ArrayDeque<>();
+    private final Map<String, Long> subscriberCursors = new HashMap<>();
+    private long nextEventSeq = 1L;
     private final int maxBufferedEvents;
+
+    private record SequencedEvent(long seq, BridgeEvent event) {
+    }
 
     private volatile WorldContext activeWorld;
     private volatile boolean running;
@@ -91,6 +99,10 @@ public final class BridgeManager {
                 recentEvents.removeFirst();
             }
             recentEvents.addLast(event);
+            while (eventHistory.size() >= maxBufferedEvents) {
+                eventHistory.removeFirst();
+            }
+            eventHistory.addLast(new SequencedEvent(nextEventSeq++, event));
         }
 
         if (!running) {
@@ -148,6 +160,35 @@ public final class BridgeManager {
     }
 
     /**
+     * Cursor-based non-destructive poll so multiple bots (e.g., madoka & kaoruko)
+     * each receive all broadcast events (like player chat) without draining from each other.
+     */
+    public List<BridgeEvent> pollRecentEventsForBot(String botIdFilter) {
+        String key = (botIdFilter == null || botIdFilter.isBlank())
+                ? "__all__"
+                : botIdFilter.trim().toLowerCase();
+        String normalizedFilter = "__all__".equals(key) ? null : key;
+
+        List<BridgeEvent> matched = new ArrayList<>();
+        synchronized (recentEvents) {
+            long lastSeen = subscriberCursors.getOrDefault(key, 0L);
+            long maxSeq = lastSeen;
+            for (SequencedEvent entry : eventHistory) {
+                if (entry.seq() <= lastSeen) {
+                    continue;
+                }
+                maxSeq = Math.max(maxSeq, entry.seq());
+                BridgeEvent ev = entry.event();
+                if (normalizedFilter == null || ev.isBroadcast() || normalizedFilter.equals(ev.targetBotId())) {
+                    matched.add(ev);
+                }
+            }
+            subscriberCursors.put(key, maxSeq);
+        }
+        return matched;
+    }
+
+    /**
      * Drains buffered outbound events (used by polling transports like GET /events).
      */
     public List<BridgeEvent> drainRecentEvents(String botIdFilter) {
@@ -179,6 +220,12 @@ public final class BridgeManager {
     public void stop() {
         this.running = false;
         pendingCommands.clear();
+        synchronized (recentEvents) {
+            recentEvents.clear();
+            eventHistory.clear();
+            subscriberCursors.clear();
+            nextEventSeq = 1L;
+        }
         for (BridgeTransport transport : transports) {
             if (!transport.isEnabled()) {
                 continue;

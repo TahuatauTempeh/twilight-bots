@@ -98,7 +98,12 @@ public final class MovementAssist {
             return false;
         }
         companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
-        return level.destroyBlock(pos, true, companion, 512);
+        boolean destroyed = level.destroyBlock(pos, true, companion, 512);
+        if (destroyed) {
+            companion.recordBrokenBlockPos(pos);
+            companion.collectDropsAroundBlock(level, pos, 2.0);
+        }
+        return destroyed;
     }
 
     public static boolean isPillarCandidateId(String itemId) {

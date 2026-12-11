@@ -16,6 +16,7 @@ public final class CompanionBehaviorConfig {
     private boolean autoPickup = true;
     private boolean autoSleep = true;
     private boolean autoHunt = true;
+    private boolean autoProgress = false;
 
     public boolean isSelfDefense() {
         return selfDefense;
@@ -39,6 +40,32 @@ public final class CompanionBehaviorConfig {
 
     public boolean isAutoHunt() {
         return autoHunt;
+    }
+
+    public boolean isAutoProgress() {
+        return autoProgress;
+    }
+
+    public void setAutoProgress(boolean autoProgress) {
+        this.autoProgress = autoProgress;
+    }
+
+    public void applySavedFlags(
+            boolean selfDefense,
+            boolean cowardice,
+            boolean autoTorch,
+            boolean autoPickup,
+            boolean autoSleep,
+            boolean autoHunt,
+            boolean autoProgress
+    ) {
+        this.selfDefense = selfDefense;
+        this.cowardice = cowardice;
+        this.autoTorch = autoTorch;
+        this.autoPickup = autoPickup;
+        this.autoSleep = autoSleep;
+        this.autoHunt = autoHunt;
+        this.autoProgress = autoProgress;
     }
 
     /**
@@ -76,6 +103,10 @@ public final class CompanionBehaviorConfig {
                 this.autoHunt = enabled;
                 yield "auto_hunt";
             }
+            case "auto_progress", "progress", "autoprogress" -> {
+                this.autoProgress = enabled;
+                yield "auto_progress";
+            }
             default -> null;
         };
     }
@@ -91,6 +122,7 @@ public final class CompanionBehaviorConfig {
         if (!autoPickup) overrides.put("auto_pickup", false);
         if (!autoSleep) overrides.put("auto_sleep", false);
         if (!autoHunt) overrides.put("auto_hunt", false);
+        if (autoProgress) overrides.put("auto_progress", true);
         return overrides;
     }
 }

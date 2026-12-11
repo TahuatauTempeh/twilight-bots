@@ -287,4 +287,56 @@ class NaturalChatCommandParserTest {
         assertTrue(CompanionGatherGoal.matchesToken("deepslate_iron_ore", "minecraft:deepslate_iron_ore", "iron_ore"));
         assertTrue(CompanionGatherGoal.matchesToken("deepslate", "minecraft:deepslate", "cobblestone"));
     }
+
+    @Test
+    void parsesDesignatedChestCommandsCleanly() {
+        var markChest = NaturalChatCommandParser.parse("madoka mark this chest as ores", "ZackRyanK");
+        assertTrue(markChest.isPresent());
+        assertEquals("setchest", markChest.get().action());
+        assertEquals("ores", markChest.get().arg());
+
+        var storeInOre = NaturalChatCommandParser.parse("madoka put your iron in the ore chest", "ZackRyanK");
+        assertTrue(storeInOre.isPresent());
+        assertEquals("store", storeInOre.get().action());
+        assertEquals("iron 64 @ore", storeInOre.get().arg());
+
+        var storeEverythingFood = NaturalChatCommandParser.parse("kaoruko store everything in the food chest", "ZackRyanK");
+        assertTrue(storeEverythingFood.isPresent());
+        assertEquals("store", storeEverythingFood.get().action());
+        assertEquals("all @food", storeEverythingFood.get().arg());
+
+        var takeFromOre = NaturalChatCommandParser.parse("madoka take 8 coal from the fuel chest", "ZackRyanK");
+        assertTrue(takeFromOre.isPresent());
+        assertEquals("take", takeFromOre.get().action());
+        assertEquals("coal 8 @fuel", takeFromOre.get().arg());
+
+        var viewOre = NaturalChatCommandParser.parse("kaoruko what's in the ore chest?", "ZackRyanK");
+        assertTrue(viewOre.isPresent());
+        assertEquals("view_chest", viewOre.get().action());
+        assertEquals("@ore", viewOre.get().arg());
+    }
+
+    @Test
+    void parsesPlayerTeleportToCompanionPhrasesAndIgnoresPlaces() {
+        var tp1 = NaturalChatCommandParser.parse("tp to madoka", "ZackRyanK");
+        assertTrue(tp1.isPresent());
+        assertEquals("tp_player", tp1.get().action());
+        assertEquals("madoka", tp1.get().arg());
+
+        var tp2 = NaturalChatCommandParser.parse("teleport me to kaoruko", "ZackRyanK");
+        assertTrue(tp2.isPresent());
+        assertEquals("tp_player", tp2.get().action());
+        assertEquals("kaoruko", tp2.get().arg());
+
+        var tp3 = NaturalChatCommandParser.parse("madoka tp to you", "ZackRyanK");
+        assertTrue(tp3.isPresent());
+        assertEquals("tp_player", tp3.get().action());
+        assertEquals("you", tp3.get().arg());
+
+        // Must NOT hijack place teleports like "tp to base" or "teleport to home"
+        var tpBase = NaturalChatCommandParser.parse("tp to base", "ZackRyanK");
+        assertTrue(tpBase.isEmpty() || !"tp_player".equals(tpBase.get().action()));
+        var tpHome = NaturalChatCommandParser.parse("teleport to home", "ZackRyanK");
+        assertTrue(tpHome.isEmpty() || !"tp_player".equals(tpHome.get().action()));
+    }
 }

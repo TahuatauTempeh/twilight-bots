@@ -73,6 +73,22 @@ class BridgeManagerTest {
         assertEquals("madoka", remainingMadokaEvents.get(0).targetBotId());
     }
 
+    @Test
+    void pollRecentEventsForBotDeliversBroadcastsToBothTwins() {
+        BridgeManager manager = new BridgeManager();
+        manager.start(sampleWorld());
+
+        manager.publishEvent(BridgeEvent.broadcast(BridgeEventType.CHAT, sampleWorld(), Map.of("message", "hi twins")));
+        manager.publishEvent(BridgeEvent.forBot(BridgeEventType.BOT_STATUS, sampleWorld(), "madoka", Map.of("hp", 20)));
+        manager.publishEvent(BridgeEvent.forBot(BridgeEventType.BOT_STATUS, sampleWorld(), "kaoruko", Map.of("hp", 19)));
+
+        List<BridgeEvent> madokaPolled = manager.pollRecentEventsForBot("madoka");
+        List<BridgeEvent> kaorukoPolled = manager.pollRecentEventsForBot("kaoruko");
+        assertEquals(2, madokaPolled.size());
+        assertEquals(2, kaorukoPolled.size());
+        assertEquals(0, manager.pollRecentEventsForBot("madoka").size());
+    }
+
     private static final class RecordingTransport implements BridgeTransport {
         private final String name;
         private final boolean enabled;

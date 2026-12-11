@@ -27,6 +27,7 @@ public final class CompanionFarmGoal extends Goal {
     private static final double HARVEST_REACH_SQ = 9.0; // 3 blocks
 
     private final CompanionEntity companion;
+    private final PathObstacleBreaker obstacleBreaker = new PathObstacleBreaker();
     private BlockPos currentCrop;
     private int navCooldown = 0;
     private int harvestedCount = 0;
@@ -52,6 +53,9 @@ public final class CompanionFarmGoal extends Goal {
 
     @Override
     public void stop() {
+        if (companion.level() instanceof ServerLevel level) {
+            obstacleBreaker.reset(level, companion);
+        }
         currentCrop = null;
         navCooldown = 0;
         harvestedCount = 0;
@@ -92,17 +96,25 @@ public final class CompanionFarmGoal extends Goal {
         Vec3 center = Vec3.atCenterOf(currentCrop);
         companion.getLookControl().setLookAt(center.x, center.y, center.z);
         if (companion.distanceToSqr(center) <= HARVEST_REACH_SQ) {
+            obstacleBreaker.reset(level, companion);
             companion.getNavigation().stop();
             BlockState state = level.getBlockState(currentCrop);
             if (state.getBlock() instanceof CropBlock crop && crop.isMaxAge(state)) {
                 Block.dropResources(state, level, currentCrop, null, companion, companion.getMainHandItem());
                 // Replant cleanly at age 0!
                 level.setBlockAndUpdate(currentCrop, crop.getStateForAge(0));
+                companion.recordBrokenBlockPos(currentCrop);
+                companion.collectDropsAroundBlock(level, currentCrop, 2.25);
                 companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
                 companion.playSound(SoundEvents.CROP_PLANTED, 0.7F, 1.0F);
                 harvestedCount++;
             }
             currentCrop = null;
+            return;
+        }
+
+        if (obstacleBreaker.tickApproachRecovery(level, companion, currentCrop)) {
+            stuckTicks = 0;
             return;
         }
 

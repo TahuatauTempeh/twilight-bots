@@ -20,7 +20,7 @@ public final class CompanionEntityRenderer
 
     public CompanionEntityRenderer(EntityRendererProvider.Context context) {
         super(context, new HumanoidModel<>(context.bakeLayer(ModelLayers.PLAYER)), 0.5F);
-        this.skinManager = new CompanionSkinManager();
+        this.skinManager = CompanionSkinManager.getShared();
         this.addLayer(new HumanoidArmorLayer<>(
                 this,
                 ArmorModelSet.bake(ModelLayers.PLAYER_ARMOR, context.getModelSet(), HumanoidModel::new),

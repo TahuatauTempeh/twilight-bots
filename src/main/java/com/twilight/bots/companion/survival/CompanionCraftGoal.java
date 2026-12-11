@@ -86,7 +86,9 @@ public final class CompanionCraftGoal extends Goal {
                 return;
             }
             companion.recordActionResult("craft " + task.itemQuery() + " FAILED: " + outcome.message());
-            companion.sayInChat("can't craft " + task.itemQuery().replace('_', ' ') + " (" + outcome.message() + ").");
+            if (!companion.isAutoProgress()) {
+                companion.sayInChat("can't craft " + task.itemQuery().replace('_', ' ') + " (" + outcome.message() + ").");
+            }
             finishCraft();
             return;
         }
@@ -103,7 +105,9 @@ public final class CompanionCraftGoal extends Goal {
                         return;
                     }
                     companion.recordActionResult("craft " + task.itemQuery() + " FAILED: need crafting_table/wood");
-                    companion.sayInChat("need a crafting table or wood to craft " + task.itemQuery().replace('_', ' ') + ".");
+                    if (!companion.isAutoProgress()) {
+                        companion.sayInChat("need a crafting table or wood to craft " + task.itemQuery().replace('_', ' ') + ".");
+                    }
                     finishCraft();
                     return;
                 }
@@ -128,7 +132,9 @@ public final class CompanionCraftGoal extends Goal {
                 return;
             }
             companion.recordActionResult("craft " + task.itemQuery() + " FAILED: " + outcome.message());
-            companion.sayInChat("can't craft " + task.itemQuery().replace('_', ' ') + " (" + outcome.message() + ").");
+            if (!companion.isAutoProgress()) {
+                companion.sayInChat("can't craft " + task.itemQuery().replace('_', ' ') + " (" + outcome.message() + ").");
+            }
             finishCraft();
         } else if (navCooldown <= 0) {
             companion.getNavigation().moveTo(center.x, center.y, center.z, 1.05);

@@ -1,7 +1,10 @@
 package com.twilight.bots.companion.survival;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -55,5 +58,47 @@ class AutonomousBasicsTest {
         assertFalse(CompanionGatherGoal.matchesToken("oak_planks", "minecraft:oak_planks", "log"));
         assertFalse(CompanionGatherGoal.matchesToken("granite", "minecraft:granite", "it"));
         assertTrue(CompanionGatherGoal.matchesToken("deepslate_iron_ore", "minecraft:deepslate_iron_ore", "iron_ore"));
+    }
+
+    @Test
+    void identifiesSafeBreakableObstaclesAndProtectsPlayerStructures() {
+        assertTrue(PathObstacleBreaker.isBreakableObstaclePath("stone"));
+        assertTrue(PathObstacleBreaker.isBreakableObstaclePath("cobblestone"));
+        assertTrue(PathObstacleBreaker.isBreakableObstaclePath("deepslate"));
+        assertTrue(PathObstacleBreaker.isBreakableObstaclePath("dirt"));
+        assertTrue(PathObstacleBreaker.isBreakableObstaclePath("gravel"));
+        assertTrue(PathObstacleBreaker.isBreakableObstaclePath("oak_leaves"));
+        assertTrue(PathObstacleBreaker.isBreakableObstaclePath("birch_log"));
+        assertTrue(PathObstacleBreaker.isBreakableObstaclePath("netherrack"));
+
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("chest"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("furnace"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("red_bed"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("oak_door"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("oak_planks"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("stone_bricks"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("glass"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("obsidian"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("spawner"));
+    }
+
+    @Test
+    void computesDirectionalCorridorBlocksTowardDestination() {
+        BlockPos feet = new BlockPos(10, 64, 10);
+
+        // Level east target -> head height (y+1) and foot height (y) east first
+        List<BlockPos> levelEast = PathObstacleBreaker.computeCandidateCorridorBlocks(feet, new BlockPos(16, 64, 10));
+        assertTrue(levelEast.indexOf(new BlockPos(11, 65, 10)) >= 0);
+        assertTrue(levelEast.indexOf(new BlockPos(11, 64, 10)) > levelEast.indexOf(new BlockPos(11, 65, 10)));
+
+        // Uphill north target -> clears headroom above feet first, then step-up north
+        List<BlockPos> uphillNorth = PathObstacleBreaker.computeCandidateCorridorBlocks(feet, new BlockPos(10, 68, 4));
+        assertEquals(new BlockPos(10, 66, 10), uphillNorth.get(0));
+        assertTrue(uphillNorth.contains(new BlockPos(10, 66, 9)));
+        assertTrue(uphillNorth.contains(new BlockPos(10, 65, 9)));
+
+        // Straight below target -> includes block below feet
+        List<BlockPos> below = PathObstacleBreaker.computeCandidateCorridorBlocks(feet, new BlockPos(10, 60, 10));
+        assertTrue(below.contains(new BlockPos(10, 63, 10)));
     }
 }
