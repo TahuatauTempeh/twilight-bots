@@ -58,4 +58,26 @@ class OwnerInviteGateTest {
                 SupabaseRelayTransport.normalizeSupabaseBaseUrl("https://example.supabase.co/")
         );
     }
+
+    @Test
+    void enforcesOwnerOnlyOnSavedInviteOnlyRejoin() {
+        BotProfile ownerLocked = new BotProfile("tahucchi", "Tahucchi", "TahuAtauTempeh", "", "", true, false, true);
+        BotProfile publicBot = new BotProfile("waguri", "Waguri", "FriendOne", "", "", true, false, false);
+        BotProfile ownerlessInvite = new BotProfile("madoka", "Madoka", "", "", "", true, false, true);
+
+        // Owner-locked inviteOnly bot restores ONLY when owner joins (both LAN and Dedicated)
+        assertTrue(CompanionManager.canRestoreSavedBotForPlayer(ownerLocked, "TahuAtauTempeh", false));
+        assertTrue(CompanionManager.canRestoreSavedBotForPlayer(ownerLocked, "tahuatautempeh", true));
+        assertFalse(CompanionManager.canRestoreSavedBotForPlayer(ownerLocked, "FriendOne", false));
+        assertFalse(CompanionManager.canRestoreSavedBotForPlayer(ownerLocked, "FriendOne", true));
+        assertFalse(CompanionManager.canRestoreSavedBotForPlayer(ownerLocked, null, false));
+
+        // Non-inviteOnly bots can always restore
+        assertTrue(CompanionManager.canRestoreSavedBotForPlayer(publicBot, "Anyone", true));
+        assertTrue(CompanionManager.canRestoreSavedBotForPlayer(publicBot, null, false));
+
+        // Ownerless inviteOnly restores only in non-dedicated (Singleplayer/LAN)
+        assertTrue(CompanionManager.canRestoreSavedBotForPlayer(ownerlessInvite, "LocalPlayer", false));
+        assertFalse(CompanionManager.canRestoreSavedBotForPlayer(ownerlessInvite, "RemotePlayer", true));
+    }
 }
