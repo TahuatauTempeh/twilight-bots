@@ -567,7 +567,30 @@ public final class CompanionManager {
         }
     }
 
+    /**
+     * Determines whether an undismissed saved companion may be auto-restored when a player joins.
+     * Enforces owner-only control when {@code inviteOnly} is enabled.
+     */
+    public static boolean canRestoreSavedBotForPlayer(
+            BotProfile bot, String joiningPlayerName, boolean isDedicatedServer
+    ) {
+        if (bot == null) {
+            return false;
+        }
+        if (!bot.isInviteOnly()) {
+            return true;
+        }
+        if (bot.hasOwner()) {
+            return joiningPlayerName != null && bot.isOwner(joiningPlayerName);
+        }
+        return !isDedicatedServer;
+    }
+
     public void autoJoinConfiguredBots(MinecraftServer server) {
+        autoJoinConfiguredBots(server, null);
+    }
+
+    public void autoJoinConfiguredBots(MinecraftServer server, String joiningPlayerName) {
         if (server == null) {
             return;
         }
@@ -579,7 +602,8 @@ public final class CompanionManager {
             Optional<CompanionPlayerStateStore.SavedCompanionState> savedOpt =
                     CompanionPlayerStateStore.loadCompanion(server, botId);
             if (savedOpt.isPresent()) {
-                if (savedOpt.get().wasActive()) {
+                if (savedOpt.get().wasActive()
+                        && canRestoreSavedBotForPlayer(bot, joiningPlayerName, server.isDedicatedServer())) {
                     spawnRestoringSavedWorldPosition(server, botId);
                 }
             } else if (bot.isAutoJoin() && !bot.isInviteOnly()) {
@@ -968,7 +992,9 @@ public final class CompanionManager {
                             || companion.getMode() == CompanionMode.IDLE || companion.getMode() == CompanionMode.FOLLOW) {
                         companion.setMode(CompanionMode.ROAM);
                     }
-                    companion.recordActionResult("auto-progress ON (twins helping each other)");
+                    companion.recordActionResult(getActiveCompanions().size() > 1
+                            ? "auto-progress ON (companions helping each other)"
+                            : "auto-progress ON");
                 } else {
                     companion.recordActionResult("auto-progress OFF");
                 }

@@ -63,14 +63,18 @@ class AutonomousBasicsTest {
     @Test
     void identifiesSafeBreakableObstaclesAndProtectsPlayerStructures() {
         assertTrue(PathObstacleBreaker.isBreakableObstaclePath("stone"));
-        assertTrue(PathObstacleBreaker.isBreakableObstaclePath("cobblestone"));
         assertTrue(PathObstacleBreaker.isBreakableObstaclePath("deepslate"));
         assertTrue(PathObstacleBreaker.isBreakableObstaclePath("dirt"));
         assertTrue(PathObstacleBreaker.isBreakableObstaclePath("gravel"));
         assertTrue(PathObstacleBreaker.isBreakableObstaclePath("oak_leaves"));
-        assertTrue(PathObstacleBreaker.isBreakableObstaclePath("birch_log"));
         assertTrue(PathObstacleBreaker.isBreakableObstaclePath("netherrack"));
 
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("cobblestone"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("birch_log"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("sandstone"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("terracotta"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("sugar_cane"));
+        assertFalse(PathObstacleBreaker.isBreakableObstaclePath("bamboo"));
         assertFalse(PathObstacleBreaker.isBreakableObstaclePath("chest"));
         assertFalse(PathObstacleBreaker.isBreakableObstaclePath("furnace"));
         assertFalse(PathObstacleBreaker.isBreakableObstaclePath("red_bed"));

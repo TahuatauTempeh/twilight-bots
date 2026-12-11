@@ -46,16 +46,16 @@ public final class PathObstacleBreaker {
     private static final int MAX_OBSTACLES_PER_SEGMENT = 14;
 
     private static final Set<String> SAFE_TERRAIN_PATHS = Set.of(
-            "stone", "deepslate", "cobblestone", "cobbled_deepslate",
+            "stone", "deepslate",
             "dirt", "grass_block", "coarse_dirt", "rooted_dirt", "podzol", "mycelium", "mud", "packed_mud",
-            "gravel", "sand", "red_sand", "sandstone", "red_sandstone", "smooth_sandstone",
-            "andesite", "diorite", "granite", "tuff", "calcite", "clay", "terracotta",
-            "netherrack", "soul_sand", "soul_soil", "basalt", "smooth_basalt", "blackstone",
+            "gravel", "sand", "red_sand",
+            "andesite", "diorite", "granite", "tuff", "calcite", "clay",
+            "netherrack", "soul_sand", "soul_soil",
             "dripstone_block", "pointed_dripstone", "moss_block", "moss_carpet",
-            "snow", "snow_block", "ice", "packed_ice", "blue_ice",
+            "snow",
             "vine", "cave_vines", "cave_vines_plant", "weeping_vines", "twisting_vines",
             "short_grass", "tall_grass", "fern", "large_fern", "bush", "dead_bush",
-            "sugar_cane", "bamboo", "cactus", "sweet_berry_bush", "kelp", "seagrass"
+            "kelp", "seagrass"
     );
 
     private static final Set<String> PROTECTED_KEYWORDS = Set.of(
@@ -369,8 +369,9 @@ public final class PathObstacleBreaker {
     }
 
     /**
-     * Pure block-ID safety filter: allows breaking natural terrain, cave stone, ores-in-the-way, logs, and foliage,
-     * while protecting functional stations, containers, rails, glass, bricks, doors, fences, and portals.
+     * Pure block-ID safety filter: allows breaking natural terrain, cave stone, ores-in-the-way, and foliage,
+     * while protecting functional stations, containers, rails, glass, bricks, doors, fences, cobblestone/log builds,
+     * farm crops (sugarcane/bamboo), and portals.
      */
     public static boolean isBreakableObstaclePath(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
@@ -384,9 +385,6 @@ public final class PathObstacleBreaker {
         }
         return SAFE_TERRAIN_PATHS.contains(path)
                 || path.endsWith("_leaves")
-                || path.endsWith("_log")
-                || path.endsWith("_stem")
-                || path.endsWith("_terracotta")
                 || path.endsWith("_ore");
     }
 }

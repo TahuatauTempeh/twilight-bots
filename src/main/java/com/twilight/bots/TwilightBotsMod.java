@@ -140,7 +140,7 @@ public final class TwilightBotsMod implements ModInitializer {
 
         // Spawn autoJoin companions when the first player joins so bots appear right beside them.
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) ->
-                companionManager.autoJoinConfiguredBots(server));
+                companionManager.autoJoinConfiguredBots(server, handler.player.getName().getString()));
 
         LOGGER.info("Initialized {} (bots enabled={}, localBridge={}, supabaseBridge={})",
                 MOD_ID,
