@@ -14,12 +14,16 @@ import com.twilight.bots.companion.survival.SurvivalReflexController;
 import com.twilight.bots.companion.survival.WorldScanner;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.ContainerHelper;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.SimpleMenuProvider;
@@ -45,8 +49,11 @@ import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.pathfinder.PathType;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
@@ -74,6 +81,14 @@ public class CompanionEntity extends PathfinderMob {
             SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.BOOLEAN);
     private static final EntityDataAccessor<String> DATA_MODE =
             SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.STRING);
+    private static final EntityDataAccessor<Integer> DATA_HUNGER =
+            SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.INT);
+    private static final EntityDataAccessor<String> DATA_STATUS_NOTE =
+            SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.STRING);
+    private static final EntityDataAccessor<String> DATA_INVENTORY_SUMMARY =
+            SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.STRING);
+    private static final EntityDataAccessor<Boolean> DATA_AUTO_PROGRESS =
+            SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.BOOLEAN);
 
     public record QueuedStep(String action, String arg) {
     }
@@ -108,7 +123,9 @@ public class CompanionEntity extends PathfinderMob {
     private BlockPos homePos;
     private BlockPos lastDeathPos;
     private int hunger = MAX_HUNGER;
-    private int pickupCooldownTicks = 0;
+    private int pickupScanTicks = 0;
+    private int throwSuppressionTicks = 0;
+    private final Map<BlockPos, Long> recentlyBrokenBlocks = new LinkedHashMap<>();
     private int gateCheckTicks = 0;
     private long lastChatFeedbackMs = 0L;
     private boolean handlingBackpackChange = false;
@@ -140,6 +157,7 @@ public class CompanionEntity extends PathfinderMob {
                     } else {
                         EquipmentSelector.equipBestGear(this);
                     }
+                    syncClientInventorySummary();
                     notifyStatusChanged();
                 } finally {
                     handlingBackpackChange = false;
@@ -162,6 +180,10 @@ public class CompanionEntity extends PathfinderMob {
         builder.define(DATA_BOT_ID, "companion");
         builder.define(DATA_SITTING, false);
         builder.define(DATA_MODE, CompanionMode.IDLE.getWireName());
+        builder.define(DATA_HUNGER, MAX_HUNGER);
+        builder.define(DATA_STATUS_NOTE, "");
+        builder.define(DATA_INVENTORY_SUMMARY, "empty");
+        builder.define(DATA_AUTO_PROGRESS, false);
     }
 
     @Override
@@ -202,11 +224,13 @@ public class CompanionEntity extends PathfinderMob {
         super.aiStep();
         if (this.level() instanceof ServerLevel serverLevel && this.isAlive()) {
             survivalReflexes.tick(serverLevel, lowHealthListener);
-            if (pickupCooldownTicks > 0) {
-                pickupCooldownTicks--;
+            if (throwSuppressionTicks > 0) {
+                throwSuppressionTicks--;
+            } else if (pickupScanTicks > 0) {
+                pickupScanTicks--;
             } else {
                 pickupNearbyItems();
-                pickupCooldownTicks = 10;
+                pickupScanTicks = 4;
             }
             if (gateCheckTicks > 0) {
                 gateCheckTicks--;
@@ -274,14 +298,76 @@ public class CompanionEntity extends PathfinderMob {
         super.die(damageSource);
     }
 
+    public void recordBrokenBlockPos(BlockPos pos) {
+        if (pos == null) {
+            return;
+        }
+        recentlyBrokenBlocks.put(pos.immutable(), System.currentTimeMillis() + 3_000L);
+        if (recentlyBrokenBlocks.size() > 24) {
+            var it = recentlyBrokenBlocks.entrySet().iterator();
+            if (it.hasNext()) {
+                it.next();
+                it.remove();
+            }
+        }
+    }
+
+    /**
+     * Collects item drops spawned at a block this companion just broke (without re-picking items
+     * intentionally dropped for a player during throwSuppressionTicks).
+     */
+    public boolean collectDropsAroundBlock(ServerLevel level, BlockPos pos, double radius) {
+        if (level == null || pos == null || !this.isAlive() || throwSuppressionTicks > 0) {
+            return false;
+        }
+        AABB box = new AABB(pos).inflate(radius);
+        List<ItemEntity> drops = level.getEntitiesOfClass(
+                ItemEntity.class,
+                box,
+                item -> item.isAlive() && !item.getItem().isEmpty()
+        );
+        return collectMatchingItemEntities(drops, true);
+    }
+
     private void pickupNearbyItems() {
+        if (throwSuppressionTicks > 0 || !behaviors.isAutoPickup()) {
+            return;
+        }
+        boolean pickedAny = false;
         List<ItemEntity> nearby = this.level().getEntitiesOfClass(
                 ItemEntity.class,
-                this.getBoundingBox().inflate(2.5, 1.25, 2.5),
+                this.getBoundingBox().inflate(3.5, 2.2, 3.5),
                 item -> item.isAlive() && !item.hasPickUpDelay() && !item.getItem().isEmpty()
         );
+        if (collectMatchingItemEntities(nearby, false)) {
+            pickedAny = true;
+        }
+
+        if (!recentlyBrokenBlocks.isEmpty() && this.level() instanceof ServerLevel serverLevel) {
+            long now = System.currentTimeMillis();
+            recentlyBrokenBlocks.entrySet().removeIf(entry -> entry.getValue() <= now);
+            for (BlockPos brokenPos : new ArrayList<>(recentlyBrokenBlocks.keySet())) {
+                if (this.distanceToSqr(Vec3.atCenterOf(brokenPos)) > 49.0) {
+                    continue;
+                }
+                List<ItemEntity> brokenDrops = serverLevel.getEntitiesOfClass(
+                        ItemEntity.class,
+                        new AABB(brokenPos).inflate(2.5),
+                        item -> item.isAlive() && !item.getItem().isEmpty()
+                );
+                if (collectMatchingItemEntities(brokenDrops, false)) {
+                    pickedAny = true;
+                }
+            }
+        }
+        if (pickedAny) {
+            notifyStatusChanged();
+        }
+    }
+
+    private boolean collectMatchingItemEntities(List<ItemEntity> items, boolean playPickupSound) {
         boolean pickedAny = false;
-        for (ItemEntity itemEntity : nearby) {
+        for (ItemEntity itemEntity : items) {
             ItemStack remainder = backpack.addItem(itemEntity.getItem());
             if (remainder.isEmpty()) {
                 itemEntity.discard();
@@ -291,9 +377,11 @@ public class CompanionEntity extends PathfinderMob {
                 pickedAny = true;
             }
         }
-        if (pickedAny) {
+        if (pickedAny && playPickupSound) {
+            this.playSound(SoundEvents.ITEM_PICKUP, 0.35F, 1.15F);
             notifyStatusChanged();
         }
+        return pickedAny;
     }
 
     public void configureIdentity(String botId, String displayName, String ownerName) {
@@ -433,7 +521,17 @@ public class CompanionEntity extends PathfinderMob {
     }
 
     public void startChestTask(CompanionChestGoal.Operation operation, String itemQuery, int count) {
-        this.chestTask = new CompanionChestGoal.ChestTask(operation, itemQuery, count);
+        startChestTask(operation, itemQuery, count, "", null);
+    }
+
+    public void startChestTask(
+            CompanionChestGoal.Operation operation,
+            String itemQuery,
+            int count,
+            String targetChestLabel,
+            BlockPos fixedChestPos
+    ) {
+        this.chestTask = new CompanionChestGoal.ChestTask(operation, itemQuery, count, targetChestLabel, fixedChestPos);
         this.setMode(CompanionMode.CHEST);
     }
 
@@ -486,6 +584,16 @@ public class CompanionEntity extends PathfinderMob {
 
     public CompanionBehaviorConfig getBehaviors() {
         return behaviors;
+    }
+
+    public boolean isAutoProgress() {
+        return this.level().isClientSide() ? this.entityData.get(DATA_AUTO_PROGRESS) : this.behaviors.isAutoProgress();
+    }
+
+    public void setAutoProgress(boolean enabled) {
+        this.behaviors.setAutoProgress(enabled);
+        this.entityData.set(DATA_AUTO_PROGRESS, enabled);
+        notifyStatusChanged();
     }
 
     public BlockPos getGotoPos() {
@@ -552,11 +660,42 @@ public class CompanionEntity extends PathfinderMob {
         if (summary == null || summary.isBlank()) return;
         String clean = summary.trim();
         this.lastActionResult = clean.length() > 160 ? clean.substring(0, 160) : clean;
+        this.entityData.set(DATA_STATUS_NOTE, this.lastActionResult);
         notifyStatusChanged();
     }
 
     public String getLastActionResult() {
         return lastActionResult;
+    }
+
+    public String getSyncedStatusNote() {
+        String s = this.entityData.get(DATA_STATUS_NOTE);
+        return s != null ? s : "";
+    }
+
+    public String getSyncedInventorySummary() {
+        String s = this.entityData.get(DATA_INVENTORY_SUMMARY);
+        return (s == null || s.isBlank()) ? "empty" : s;
+    }
+
+    public void syncClientInventorySummary() {
+        Map<String, Integer> raw = this.backpack.summarize();
+        String sum;
+        if (raw == null || raw.isEmpty()) {
+            sum = "empty";
+        } else {
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<String, Integer> entry : raw.entrySet()) {
+                if (!sb.isEmpty()) sb.append(", ");
+                sb.append(entry.getKey()).append(" x").append(entry.getValue());
+                if (sb.length() >= 150) break;
+            }
+            sum = sb.toString();
+        }
+        if (sum.length() > 160) {
+            sum = sum.substring(0, 157) + "...";
+        }
+        this.entityData.set(DATA_INVENTORY_SUMMARY, sum);
     }
 
     public void recordReflex(String note) {
@@ -697,11 +836,12 @@ public class CompanionEntity extends PathfinderMob {
     }
 
     public int getHunger() {
-        return hunger;
+        return this.level().isClientSide() ? this.entityData.get(DATA_HUNGER) : hunger;
     }
 
     public void setHunger(int hunger) {
         this.hunger = Math.max(0, Math.min(MAX_HUNGER, hunger));
+        this.entityData.set(DATA_HUNGER, this.hunger);
     }
 
     public CompanionInventory getBackpack() {
@@ -750,7 +890,7 @@ public class CompanionEntity extends PathfinderMob {
         }
 
         // Pause auto-pickup for 5 seconds (100 ticks) so she never vacuums her own drop back up!
-        this.pickupCooldownTicks = 100;
+        this.throwSuppressionTicks = 100;
 
         Vec3 throwDir;
         if (targetPos != null) {
@@ -829,6 +969,53 @@ public class CompanionEntity extends PathfinderMob {
         return map;
     }
 
+    /**
+     * Exports full entity state (equipment, health, effects, backpack, waypoints, behaviors, hunger, mode)
+     * into a CompoundTag compatible with per-world playerdata persistence.
+     */
+    public CompoundTag exportSnapshotTag(HolderLookup.Provider registries) {
+        TagValueOutput output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, registries);
+        this.saveWithoutId(output);
+        return output.buildResult();
+    }
+
+    /**
+     * Restores persistent entity state from a previously exported snapshot.
+     * When {@code keepInventoryAndGear} is false (post-death respawn), only non-item progression metadata
+     * (waypoints, behaviors, lastDeathPos, homePos, mode, owner) is restored to avoid item duplication.
+     */
+    public void importSnapshotTag(CompoundTag snapshotTag, HolderLookup.Provider registries, boolean keepInventoryAndGear) {
+        if (snapshotTag == null || registries == null) {
+            return;
+        }
+        CompoundTag tagToLoad = snapshotTag.copy();
+        if (!keepInventoryAndGear) {
+            tagToLoad.remove("TwilightBackpack");
+            tagToLoad.remove("equipment");
+            tagToLoad.remove("Health");
+            tagToLoad.remove("TwilightHunger");
+            tagToLoad.remove("active_effects");
+            tagToLoad.remove("ActiveEffects");
+        }
+        java.util.UUID freshUuid = this.getUUID();
+        Vec3 preservedPos = this.position();
+        ValueInput input = TagValueInput.create(ProblemReporter.DISCARDING, registries, tagToLoad);
+        this.load(input);
+        this.setUUID(freshUuid);
+        this.setPos(preservedPos.x, preservedPos.y, preservedPos.z);
+        this.setDeltaMovement(Vec3.ZERO);
+        this.resetFallDistance();
+        this.hurtTime = 0;
+        this.deathTime = 0;
+        if (!keepInventoryAndGear || !this.isAlive() || this.getHealth() <= 0.0F) {
+            this.setHealth(this.getMaxHealth());
+        }
+        if (!keepInventoryAndGear) {
+            this.setHunger(MAX_HUNGER);
+        }
+        this.syncClientInventorySummary();
+    }
+
     @Override
     protected void addAdditionalSaveData(ValueOutput output) {
         super.addAdditionalSaveData(output);
@@ -837,6 +1024,31 @@ public class CompanionEntity extends PathfinderMob {
         output.putString("TwilightMode", getMode().getWireName());
         output.putBoolean("TwilightSitting", isSitting());
         output.putInt("TwilightHunger", hunger);
+        output.putBoolean("TwilightAutoProgress", behaviors.isAutoProgress());
+        if (!lastActionResult.isBlank()) {
+            output.putString("TwilightLastAction", lastActionResult);
+        }
+        if (homePos != null) {
+            ValueOutput homeOut = output.child("TwilightHomePos");
+            homeOut.putInt("x", homePos.getX());
+            homeOut.putInt("y", homePos.getY());
+            homeOut.putInt("z", homePos.getZ());
+        }
+        if (lastDeathPos != null) {
+            ValueOutput deathOut = output.child("TwilightDeathPos");
+            deathOut.putInt("x", lastDeathPos.getX());
+            deathOut.putInt("y", lastDeathPos.getY());
+            deathOut.putInt("z", lastDeathPos.getZ());
+        }
+        ValueOutput behaviorsOut = output.child("TwilightBehaviors");
+        behaviorsOut.putBoolean("self_defense", behaviors.isSelfDefense());
+        behaviorsOut.putBoolean("cowardice", behaviors.isCowardice());
+        behaviorsOut.putBoolean("auto_torch", behaviors.isAutoTorch());
+        behaviorsOut.putBoolean("auto_pickup", behaviors.isAutoPickup());
+        behaviorsOut.putBoolean("auto_sleep", behaviors.isAutoSleep());
+        behaviorsOut.putBoolean("auto_hunt", behaviors.isAutoHunt());
+        behaviorsOut.putBoolean("auto_progress", behaviors.isAutoProgress());
+        ContainerHelper.saveAllItems(output.child("TwilightBackpack"), this.backpack.getContainer().getItems());
         if (!savedPlaces.isEmpty()) {
             StringBuilder sb = new StringBuilder();
             for (Map.Entry<String, BlockPos> e : savedPlaces.entrySet()) {
@@ -854,9 +1066,42 @@ public class CompanionEntity extends PathfinderMob {
         String loadedBotId = input.getStringOr("TwilightBotId", "companion");
         this.entityData.set(DATA_BOT_ID, loadedBotId);
         this.ownerName = input.getStringOr("TwilightOwner", "");
-        this.setMode(CompanionMode.fromWireName(input.getStringOr("TwilightMode", "idle")));
+        this.setMode(CompanionMode.sanitizeForRestore(CompanionMode.fromWireName(input.getStringOr("TwilightMode", "roam"))));
         this.setSitting(input.getBooleanOr("TwilightSitting", false));
         this.setHunger(input.getIntOr("TwilightHunger", MAX_HUNGER));
+        boolean legacyAutoProgress = input.getBooleanOr("TwilightAutoProgress", false);
+        input.child("TwilightBehaviors").ifPresentOrElse(
+                bIn -> this.behaviors.applySavedFlags(
+                        bIn.getBooleanOr("self_defense", true),
+                        bIn.getBooleanOr("cowardice", false),
+                        bIn.getBooleanOr("auto_torch", true),
+                        bIn.getBooleanOr("auto_pickup", true),
+                        bIn.getBooleanOr("auto_sleep", true),
+                        bIn.getBooleanOr("auto_hunt", true),
+                        bIn.getBooleanOr("auto_progress", legacyAutoProgress)
+                ),
+                () -> this.setAutoProgress(legacyAutoProgress)
+        );
+        this.entityData.set(DATA_AUTO_PROGRESS, this.behaviors.isAutoProgress());
+        this.lastActionResult = input.getStringOr("TwilightLastAction", "");
+        this.entityData.set(DATA_STATUS_NOTE, this.lastActionResult);
+        this.homePos = input.child("TwilightHomePos")
+                .map(h -> new BlockPos(h.getIntOr("x", 0), h.getIntOr("y", 64), h.getIntOr("z", 0)))
+                .orElse(this.homePos);
+        this.lastDeathPos = input.child("TwilightDeathPos")
+                .map(d -> new BlockPos(d.getIntOr("x", 0), d.getIntOr("y", 64), d.getIntOr("z", 0)))
+                .orElse(null);
+
+        this.handlingBackpackChange = true;
+        try {
+            this.backpack.getContainer().clearContent();
+            input.child("TwilightBackpack").ifPresent(backpackIn ->
+                    ContainerHelper.loadAllItems(backpackIn, this.backpack.getContainer().getItems())
+            );
+        } finally {
+            this.handlingBackpackChange = false;
+        }
+        this.syncClientInventorySummary();
         String encodedPlaces = input.getStringOr("TwilightSavedPlaces", "");
         savedPlaces.clear();
         if (!encodedPlaces.isBlank()) {

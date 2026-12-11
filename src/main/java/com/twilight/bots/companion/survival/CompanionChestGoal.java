@@ -8,6 +8,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.Nameable;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.item.ItemStack;
@@ -16,6 +17,7 @@ import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.EnumSet;
@@ -28,9 +30,12 @@ import java.util.Objects;
 public final class CompanionChestGoal extends Goal {
     private static final int SEARCH_RADIUS_XZ = 16;
     private static final int SEARCH_RADIUS_Y = 5;
+    private static final int DESIGNATED_SEARCH_XZ = 40;
+    private static final int DESIGNATED_SEARCH_Y = 12;
     private static final double INTERACT_REACH_SQ = 12.25; // 3.5 blocks
 
     private final CompanionEntity companion;
+    private final PathObstacleBreaker obstacleBreaker = new PathObstacleBreaker();
     private BlockPos chestPos;
     private int navCooldown = 0;
     private int timeoutTicks = 0;
@@ -43,7 +48,16 @@ public final class CompanionChestGoal extends Goal {
         VIEW
     }
 
-    public record ChestTask(Operation operation, String itemQuery, int count) {
+    public record ChestTask(
+            Operation operation,
+            String itemQuery,
+            int count,
+            String targetChestLabel,
+            BlockPos fixedChestPos
+    ) {
+        public ChestTask(Operation operation, String itemQuery, int count) {
+            this(operation, itemQuery, count, "", null);
+        }
     }
 
     public CompanionChestGoal(CompanionEntity companion) {
@@ -63,9 +77,12 @@ public final class CompanionChestGoal extends Goal {
 
     @Override
     public void stop() {
-        if (closeLidTicks > 0 && chestPos != null && companion.level() instanceof ServerLevel level) {
-            BlockState state = level.getBlockState(chestPos);
-            level.blockEvent(chestPos, state.getBlock(), 1, 0);
+        if (companion.level() instanceof ServerLevel level) {
+            if (closeLidTicks > 0 && chestPos != null) {
+                BlockState state = level.getBlockState(chestPos);
+                level.blockEvent(chestPos, state.getBlock(), 1, 0);
+            }
+            obstacleBreaker.reset(level, companion);
         }
         chestPos = null;
         navCooldown = 0;
@@ -89,16 +106,25 @@ public final class CompanionChestGoal extends Goal {
             navCooldown--;
         }
         timeoutTicks++;
-        if (timeoutTicks > 300) {
+        int maxTimeout = (task.fixedChestPos() != null || (task.targetChestLabel() != null && !task.targetChestLabel().isBlank()))
+                ? 900
+                : 300;
+        if (timeoutTicks > maxTimeout) {
             companion.sayInChat("couldn't reach the chest.");
             finish();
             return;
         }
 
         if (chestPos == null || resolveContainer(level, chestPos) == null) {
-            chestPos = findNearestStorage(level, companion.blockPosition());
+            chestPos = resolveTargetChest(level, companion, task);
             if (chestPos == null) {
-                companion.sayInChat("no chest nearby.");
+                String label = task.targetChestLabel() != null ? task.targetChestLabel().trim() : "";
+                if (!label.isEmpty()) {
+                    companion.recordActionResult("chest FAILED: unknown chest " + label);
+                    companion.sayInChat("couldn't find chest '" + label + "' (stand near it & say 'mark this chest as " + label + "').");
+                } else {
+                    companion.sayInChat("no chest nearby.");
+                }
                 finish();
                 return;
             }
@@ -118,6 +144,7 @@ public final class CompanionChestGoal extends Goal {
         }
 
         if (companion.distanceToSqr(center) <= INTERACT_REACH_SQ) {
+            obstacleBreaker.reset(level, companion);
             companion.getNavigation().stop();
             // Smooth look-before-act gate (head turns visibly toward chest before swinging)
             if (alignTicks < 6 && !BlockInteractionHelper.isLookingRoughlyAt(companion, center, 28.0F)) {
@@ -159,11 +186,16 @@ public final class CompanionChestGoal extends Goal {
                 if (task.operation() == Operation.TAKE) {
                     EquipmentSelector.equipBestGear(companion);
                 }
+                companion.syncClientInventorySummary();
             }
             closeLidTicks = 10; // close lid smoothly after 0.5s
             return;
         }
 
+        if (obstacleBreaker.tickApproachRecovery(level, companion, chestPos)) {
+            timeoutTicks = Math.max(0, timeoutTicks - 1);
+            return;
+        }
         if (navCooldown <= 0) {
             companion.getNavigation().moveTo(center.x, center.y, center.z, 1.1);
             navCooldown = 12;
@@ -176,14 +208,106 @@ public final class CompanionChestGoal extends Goal {
         companion.notifyStatusChanged();
     }
 
+    public static BlockPos resolveTargetChest(ServerLevel level, CompanionEntity companion, ChestTask task) {
+        if (task != null && task.fixedChestPos() != null) {
+            if (resolveContainer(level, task.fixedChestPos()) != null) {
+                return task.fixedChestPos().immutable();
+            }
+            BlockPos nearFixed = findNearestStorage(level, task.fixedChestPos(), 6, 4);
+            if (nearFixed != null) {
+                return nearFixed;
+            }
+        }
+
+        String label = task == null || task.targetChestLabel() == null ? "" : task.targetChestLabel().trim();
+        if (label.isEmpty() || "nearest".equalsIgnoreCase(label)) {
+            return findNearestStorage(level, companion.blockPosition());
+        }
+
+        String norm = CompanionEntity.normalizePlaceName(label);
+        if (norm.isEmpty()) {
+            return findNearestStorage(level, companion.blockPosition());
+        }
+
+        // 1. Saved chest/place waypoint ("ores", "ores_chest", or base spot)
+        String stripped = norm.endsWith("_chest") ? norm.substring(0, norm.length() - 6) : norm;
+        for (String key : new String[]{norm, norm + "_chest", stripped, stripped + "_chest"}) {
+            if (key.isEmpty()) continue;
+            var saved = companion.recallPlace(key);
+            if (saved.isPresent()) {
+                BlockPos nearSaved = findNearestStorage(level, saved.get(), 6, 4);
+                if (nearSaved != null) {
+                    return nearSaved;
+                }
+            }
+        }
+
+        // 2. Anvil-named container in world (CustomName matching label, e.g. chest named "Ores")
+        BlockPos namedMatch = findNamedStorage(level, companion.blockPosition(), stripped);
+        if (namedMatch != null) {
+            return namedMatch;
+        }
+        return null;
+    }
+
     public static BlockPos findNearestStorage(ServerLevel level, BlockPos origin) {
+        return findNearestStorage(level, origin, SEARCH_RADIUS_XZ, SEARCH_RADIUS_Y);
+    }
+
+    public static BlockPos findNearestStorage(ServerLevel level, BlockPos origin, int radiusXZ, int radiusY) {
         BlockPos best = null;
         double bestDistSq = Double.MAX_VALUE;
-        for (int dx = -SEARCH_RADIUS_XZ; dx <= SEARCH_RADIUS_XZ; dx++) {
-            for (int dy = -SEARCH_RADIUS_Y; dy <= SEARCH_RADIUS_Y; dy++) {
-                for (int dz = -SEARCH_RADIUS_XZ; dz <= SEARCH_RADIUS_XZ; dz++) {
+        for (int dx = -radiusXZ; dx <= radiusXZ; dx++) {
+            for (int dy = -radiusY; dy <= radiusY; dy++) {
+                for (int dz = -radiusXZ; dz <= radiusXZ; dz++) {
                     BlockPos pos = origin.offset(dx, dy, dz);
                     if (resolveContainer(level, pos) != null) {
+                        double distSq = pos.distSqr(origin);
+                        if (distSq < bestDistSq) {
+                            bestDistSq = distSq;
+                            best = pos.immutable();
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private static BlockPos findNamedStorage(ServerLevel level, BlockPos origin, String cleanQuery) {
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        int minCx = (origin.getX() - DESIGNATED_SEARCH_XZ) >> 4;
+        int maxCx = (origin.getX() + DESIGNATED_SEARCH_XZ) >> 4;
+        int minCz = (origin.getZ() - DESIGNATED_SEARCH_XZ) >> 4;
+        int maxCz = (origin.getZ() + DESIGNATED_SEARCH_XZ) >> 4;
+        double maxHorizSq = (double) DESIGNATED_SEARCH_XZ * DESIGNATED_SEARCH_XZ;
+
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+                if (chunk == null) {
+                    continue;
+                }
+                for (BlockEntity be : chunk.getBlockEntities().values()) {
+                    if (!(be instanceof Nameable nameable) || !nameable.hasCustomName()) {
+                        continue;
+                    }
+                    BlockPos pos = be.getBlockPos();
+                    if (Math.abs(pos.getY() - origin.getY()) > DESIGNATED_SEARCH_Y) {
+                        continue;
+                    }
+                    double dx = pos.getX() - origin.getX();
+                    double dz = pos.getZ() - origin.getZ();
+                    if (dx * dx + dz * dz > maxHorizSq) {
+                        continue;
+                    }
+                    if (resolveContainer(level, pos) == null) {
+                        continue;
+                    }
+                    String custom = nameable.getCustomName().getString().trim().toLowerCase();
+                    String customNorm = CompanionEntity.normalizePlaceName(custom);
+                    if (custom.contains(cleanQuery) || customNorm.contains(cleanQuery)) {
                         double distSq = pos.distSqr(origin);
                         if (distSq < bestDistSq) {
                             bestDistSq = distSq;

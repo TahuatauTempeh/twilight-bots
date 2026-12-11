@@ -7,6 +7,7 @@ import com.twilight.bots.companion.survival.CompanionDigGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.GatherHint;
 import com.twilight.bots.companion.survival.MovementAssist;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -29,6 +30,13 @@ import java.util.regex.Pattern;
 public final class NaturalChatCommandParser {
     private static final Logger LOGGER = LoggerFactory.getLogger(NaturalChatCommandParser.class);
 
+    private static final Pattern TP_PLAYER_PATTERN = Pattern.compile(
+            "\\b(?:(?:tp|teleport|warp)\\s+(?:me\\s+)?to|bring\\s+me\\s+to)\\s+(you|yourself|[a-z0-9_]+)\\b"
+    );
+    private static final java.util.Set<String> NON_COMPANION_TP_TARGETS = java.util.Set.of(
+            "base", "home", "spawn", "village", "mine", "nether", "end", "chest", "bed",
+            "surface", "farm", "house", "here", "there", "me", "the", "my", "our", "that", "this"
+    );
     private static final Pattern NUMBER_PATTERN = Pattern.compile("\\b(\\d{1,2})\\b");
     private static final Pattern SPECIFIC_LOG_PATTERN = Pattern.compile("\\b([a-z]+_log)\\b");
     private static final Pattern TREE_SPECIES_PATTERN = Pattern.compile(
@@ -59,10 +67,22 @@ public final class NaturalChatCommandParser {
             "\\b(?:give|drop|toss|throw|hand)\\s+(?:me\\s+)?(?:(all(?:\\s+(?:your|the))?|some|a|an|your|the)\\s+)?([a-z0-9_]+)(?:\\s+(\\d{1,2}))?"
     );
     private static final Pattern STORE_CHEST_PATTERN = Pattern.compile(
-            "\\b(?:store|deposit|put|stash)\\s+(?:(all(?:\\s+(?:your|the))?|everything|some|your|the|a|an)\\s+)?([a-z0-9_]+)?(?:\\s+in(?:to)?\\s+(?:the\\s+)?chest)?"
+            "\\b(?:store|deposit|put|stash)(?:\\s+(all(?:\\s+(?:your|the))?|everything|some|your|the|a|an))?(?:\\s+(?!in(?:to)?\\b)([a-z0-9_]+))?(?:\\s+(\\d{1,2}))?(?:\\s+(?:in|into)\\s+(?:(?:the|our|my|that|this)\\s+)?(?:([a-z0-9_]+)\\s+)?chest)?\\b"
+    );
+    private static final Pattern STORE_PLACE_PATTERN = Pattern.compile(
+            "\\b(?:store|deposit|put|stash)(?:\\s+(all(?:\\s+(?:your|the))?|everything|some|your|the|a|an))?(?:\\s+(?!in(?:to)?\\b)([a-z0-9_]+))?(?:\\s+(\\d{1,2}))?\\s+(?:in|into)\\s+(?:(?:the|our|my)\\s+)?([a-z0-9_]+)\\b"
+    );
+    private static final Pattern MARK_CHEST_PATTERN = Pattern.compile(
+            "\\b(?:remember|mark|save|set|designate)\\s+(?:this\\s+|the\\s+|my\\s+|our\\s+)?chest\\s+(?:as|for)\\s+(?:the\\s+|our\\s+|my\\s+)?([a-z0-9_]+)\\b"
+    );
+    private static final Pattern THIS_IS_CHEST_PATTERN = Pattern.compile(
+            "\\b(?:this\\s+is|use\\s+this\\s+for)\\s+(?:the\\s+|our\\s+|my\\s+)?([a-z0-9_]+)\\s+chest\\b"
     );
     private static final Pattern TAKE_CHEST_PATTERN = Pattern.compile(
-            "\\b(?:take|grab|get|fetch)\\s+(?:(all|some|a|an|the|\\d{1,2})\\s+)?([a-z0-9_]+)\\s+from\\s+(?:the\\s+)?chest\\b"
+            "\\b(?:take|grab|get|fetch)\\s+(?:(all|some|a|an|the|\\d{1,2})\\s+)?([a-z0-9_]+)\\s+from\\s+(?:(?:the|our|my|that|this)\\s+)?(?:([a-z0-9_]+)\\s+)?chest\\b"
+    );
+    private static final Pattern VIEW_CHEST_PATTERN = Pattern.compile(
+            "\\b(?:what['’]?s\\s+in|check|view|look\\s+in)\\s+(?:(?:the|our|my|that|this)\\s+)?(?:([a-z0-9_]+)\\s+)?chest\\b"
     );
     private static final Pattern SMELT_COOK_PATTERN = Pattern.compile(
             "\\b(?:smelt|cook)\\s+(?:some\\s+|all\\s+|your\\s+|the\\s+|a\\s+)?([a-z0-9_]+)?(?:\\s+(\\d{1,2}))?"
@@ -208,6 +228,45 @@ public final class NaturalChatCommandParser {
                 LOGGER.info("[NaturalChat] {} -> dig {} (dir={}, len={}, w={})",
                         botId, style, sender.getDirection(), length, width);
                 executedAny = true;
+            } else if ("setchest".equals(parsed.action()) && companion.level() instanceof ServerLevel level) {
+                BlockPos foundChest = com.twilight.bots.companion.survival.CompanionChestGoal.findNearestStorage(
+                        level, sender.blockPosition(), 8, 4
+                );
+                if (foundChest == null) {
+                    foundChest = com.twilight.bots.companion.survival.CompanionChestGoal.findNearestStorage(
+                            level, companion.blockPosition(), 8, 4
+                    );
+                }
+                String cleanKey = CompanionEntity.normalizePlaceName(parsed.arg());
+                if (cleanKey.endsWith("_chest")) {
+                    cleanKey = cleanKey.substring(0, cleanKey.length() - 6);
+                }
+                if (foundChest == null || cleanKey.isEmpty()) {
+                    companion.sayInChat("stand near a chest to mark it.");
+                } else {
+                    companion.rememberPlace(cleanKey, foundChest);
+                    companion.rememberPlace(cleanKey + "_chest", foundChest);
+                    companion.recordActionResult("marked chest '" + cleanKey + "'");
+                    companion.sayInChat("marked chest '" + cleanKey + "' at "
+                            + foundChest.getX() + ", " + foundChest.getY() + ", " + foundChest.getZ() + ".");
+                    executedAny = true;
+                }
+            } else if (("store".equals(parsed.action()) || "take".equals(parsed.action()) || "view_chest".equals(parsed.action()))
+                    && (parsed.arg().contains("@here") || parsed.arg().contains("@this") || parsed.arg().contains("@my") || parsed.arg().contains("@mine"))
+                    && companion.level() instanceof ServerLevel level) {
+                BlockPos senderChest = com.twilight.bots.companion.survival.CompanionChestGoal.findNearestStorage(
+                        level, sender.blockPosition(), 8, 4
+                );
+                String rewrittenArg = senderChest != null
+                        ? parsed.arg().replaceFirst("@(?:here|this|my|mine)", "@" + senderChest.getX() + "," + senderChest.getY() + "," + senderChest.getZ())
+                        : parsed.arg().replaceFirst("@(?:here|this|my|mine)", "");
+                boolean isOwner = manager.canPlayerControlInvite(botId, senderName, server.isDedicatedServer(), false);
+                var result = manager.executeAction(server, botId, parsed.action(), rewrittenArg.trim(), isOwner);
+                if (result.handled() && result.ok()) {
+                    executedAny = true;
+                } else {
+                    emitFailureFeedback(companion, parsed.action(), rewrittenArg, result.message());
+                }
             } else if ("pillar_and_chop".equals(parsed.action())) {
                 if (companion.level() instanceof ServerLevel level) {
                     boolean pillared = MovementAssist.tryPillarUp(level, companion);
@@ -220,6 +279,26 @@ public final class NaturalChatCommandParser {
                     companion.notifyStatusChanged();
                     LOGGER.info("[NaturalChat] {} -> pillar_and_chop (pillared={})", botId, pillared);
                     executedAny = true;
+                }
+            } else if ("tp_player".equals(parsed.action())) {
+                String tpTarget = parsed.arg() == null ? "" : parsed.arg().trim().toLowerCase(Locale.ROOT);
+                boolean matchesThisBot = "you".equals(tpTarget) || "yourself".equals(tpTarget)
+                        || tpTarget.equals(botId) || tpTarget.equals(displayName);
+                if (!matchesThisBot) {
+                    continue;
+                }
+                boolean isOwner = manager.canPlayerControlInvite(botId, senderName, server.isDedicatedServer(), false);
+                if (!isOwner) {
+                    companion.sayInChat("only my owner can teleport to me.");
+                } else {
+                    var res = manager.teleportPlayerToCompanion(server, sender, botId);
+                    if (res.ok()) {
+                        LOGGER.info("[NaturalChat] teleported {} -> {}", senderName, botId);
+                        executedAny = true;
+                        break; // Only teleport the player once per chat message
+                    } else {
+                        companion.sayInChat("couldn't locate me for teleport.");
+                    }
                 }
             } else {
                 boolean isOwner = manager.canPlayerControlInvite(botId, senderName, server.isDedicatedServer(), false);
@@ -243,6 +322,15 @@ public final class NaturalChatCommandParser {
         }
         String lower = rawMessage.trim().toLowerCase(Locale.ROOT);
         GatherHint hint = detectSpatialHint(lower);
+
+        // 0.0. Player teleport to companion ("tp to madoka", "teleport me to kaoruko", "madoka tp to you")
+        Matcher tpPlayerMatcher = TP_PLAYER_PATTERN.matcher(lower);
+        if (tpPlayerMatcher.find()) {
+            String target = tpPlayerMatcher.group(1).trim().toLowerCase(Locale.ROOT);
+            if (!NON_COMPANION_TP_TARGETS.contains(target)) {
+                return Optional.of(ParsedChatAction.simple("tp_player", target));
+            }
+        }
 
         // 0. Pillar / place blocks under yourself (optionally chained with chopping a tall tree!)
         if (PILLAR_PATTERN.matcher(lower).find()) {
@@ -270,11 +358,25 @@ public final class NaturalChatCommandParser {
             return Optional.of(ParsedChatAction.simple("behavior", "auto_torch on"));
         }
 
-        // 0a2. Spatial memory ("remember this is our base", "mark the mine", "go back to base")
+        // 0a2. Spatial memory ("remember this is our base", "mark this chest as ores", "go back to base")
+        Matcher markChestMatcher = MARK_CHEST_PATTERN.matcher(lower);
+        if (markChestMatcher.find()) {
+            String chestName = markChestMatcher.group(1).trim();
+            if (!isIgnoredDropWord(chestName) && !"chest".equals(chestName)) {
+                return Optional.of(ParsedChatAction.simple("setchest", chestName));
+            }
+        }
+        Matcher thisChestMatcher = THIS_IS_CHEST_PATTERN.matcher(lower);
+        if (thisChestMatcher.find()) {
+            String chestName = thisChestMatcher.group(1).trim();
+            if (!isIgnoredDropWord(chestName) && !"chest".equals(chestName)) {
+                return Optional.of(ParsedChatAction.simple("setchest", chestName));
+            }
+        }
         Matcher rememberMatcher = REMEMBER_PLACE_PATTERN.matcher(lower);
         if (rememberMatcher.find()) {
             String place = rememberMatcher.group(1).trim();
-            if (!isIgnoredDropWord(place) && !"here".equals(place) && !"spot".equals(place)) {
+            if (!isIgnoredDropWord(place) && !"here".equals(place) && !"spot".equals(place) && !"chest".equals(place)) {
                 return Optional.of(ParsedChatAction.simple("remember", place));
             }
         }
@@ -290,20 +392,24 @@ public final class NaturalChatCommandParser {
             }
         }
 
-        // 0a3. Inspect chest ("what's in the chest", "check the chest", "view chest")
-        if (lower.matches(".*\\b(what['’]?s\\s+in\\s+the\\s+chest|check\\s+the\\s+chest|view\\s+chest|look\\s+in\\s+the\\s+chest)\\b.*")) {
-            return Optional.of(ParsedChatAction.simple("view_chest", ""));
+        // 0a3. Inspect chest ("what's in the chest", "check the ore chest", "view food chest")
+        Matcher viewChestMatcher = VIEW_CHEST_PATTERN.matcher(lower);
+        if (viewChestMatcher.find()) {
+            String chestLabel = cleanChestTargetToken(viewChestMatcher.group(1));
+            return Optional.of(ParsedChatAction.simple("view_chest", chestLabel.isEmpty() ? "" : "@" + chestLabel));
         }
 
-        // 0b. Chest interactions ("take food from the chest", "put your logs in the chest", "store everything")
+        // 0b. Chest interactions ("take food from the ore chest", "put your logs in the wood chest", "store everything")
         Matcher takeChest = TAKE_CHEST_PATTERN.matcher(lower);
         if (takeChest.find()) {
             String qty = takeChest.group(1);
             String item = takeChest.group(2).trim();
+            String chestLabel = cleanChestTargetToken(takeChest.group(3));
             if (!isIgnoredDropWord(item)) {
                 int count = (qty != null && qty.matches("\\d+")) ? Integer.parseInt(qty)
                         : ("a".equals(qty) || "an".equals(qty) ? 1 : 64);
-                return Optional.of(ParsedChatAction.simple("take", item + " " + count));
+                String argOut = item + " " + count + (chestLabel.isEmpty() ? "" : " @" + chestLabel);
+                return Optional.of(ParsedChatAction.simple("take", argOut));
             }
         }
         if (lower.contains("chest") || lower.matches(".*\\b(store|deposit|stash)\\b.*")) {
@@ -311,14 +417,36 @@ public final class NaturalChatCommandParser {
             if (storeChest.find()) {
                 String det = storeChest.group(1);
                 String item = storeChest.group(2);
-                if ("everything".equals(det) || (det != null && det.startsWith("all") && (item == null || "in".equals(item)))) {
-                    return Optional.of(ParsedChatAction.simple("store", "all"));
+                String countStr = storeChest.group(3);
+                String chestLabel = cleanChestTargetToken(storeChest.group(4));
+                if (chestLabel.isEmpty() && lower.matches(".*\\b(?:in|into)\\s+(?:this|my|our)\\s+chest\\b.*")) {
+                    chestLabel = lower.contains("this chest") ? "this" : "my";
                 }
-                if (item != null && !isIgnoredDropWord(item) && !"chest".equals(item) && !"in".equals(item)) {
-                    return Optional.of(ParsedChatAction.simple("store", item + " 64"));
+                String suffix = chestLabel.isEmpty() ? "" : " @" + chestLabel;
+                if ("everything".equals(det) || (det != null && det.startsWith("all") && (item == null || "in".equals(item) || "into".equals(item)))) {
+                    return Optional.of(ParsedChatAction.simple("store", "all" + suffix));
+                }
+                if (item != null && !isIgnoredDropWord(item) && !"chest".equals(item) && !"in".equals(item) && !"into".equals(item)) {
+                    int qty = countStr != null ? Integer.parseInt(countStr) : 64;
+                    return Optional.of(ParsedChatAction.simple("store", item + " " + qty + suffix));
                 }
                 if (lower.matches(".*\\b(store|deposit|stash)\\b.*")) {
-                    return Optional.of(ParsedChatAction.simple("store", "all"));
+                    return Optional.of(ParsedChatAction.simple("store", "all" + suffix));
+                }
+            }
+            Matcher storePlace = STORE_PLACE_PATTERN.matcher(lower);
+            if (storePlace.find()) {
+                String det = storePlace.group(1);
+                String item = storePlace.group(2);
+                String countStr = storePlace.group(3);
+                String placeLabel = cleanChestTargetToken(storePlace.group(4));
+                if (!placeLabel.isEmpty()) {
+                    String suffix = " @" + placeLabel;
+                    if ("everything".equals(det) || item == null || "in".equals(item) || "into".equals(item) || isIgnoredDropWord(item)) {
+                        return Optional.of(ParsedChatAction.simple("store", "all" + suffix));
+                    }
+                    int qty = countStr != null ? Integer.parseInt(countStr) : 64;
+                    return Optional.of(ParsedChatAction.simple("store", item + " " + qty + suffix));
                 }
             }
         }
@@ -478,6 +606,12 @@ public final class NaturalChatCommandParser {
         }
 
         // 6. Movement & survival orders
+        if (lower.matches(".*\\b(stop\\s+progressing|stop\\s+auto\\s+progress|progress\\s+off)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("progress", "off"));
+        }
+        if (lower.matches(".*\\b(progress\\s+on(?:\\s+your\\s+own)?|work\\s+on\\s+your\\s+own|grind\\s+on\\s+your\\s+own|level\\s+up|auto\\s+progress|help\\s+each\\s+other)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("progress", "on"));
+        }
         if (lower.matches(".*\\b(follow\\s+me|follow)\\b.*")) {
             return Optional.of(ParsedChatAction.simple("follow", senderName));
         }
@@ -586,6 +720,18 @@ public final class NaturalChatCommandParser {
             case "ten" -> 10;
             default -> defaultValue;
         };
+    }
+
+    private static String cleanChestTargetToken(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String t = raw.trim().toLowerCase(Locale.ROOT);
+        if ("the".equals(t) || "a".equals(t) || "an".equals(t) || "nearest".equals(t)
+                || "closest".equals(t) || "in".equals(t) || "into".equals(t) || "chest".equals(t)) {
+            return "";
+        }
+        return t;
     }
 
     private static boolean isValidPlaceTarget(String target) {

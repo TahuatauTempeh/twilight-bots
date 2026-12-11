@@ -1,12 +1,15 @@
 package com.twilight.bots.companion;
 
+import com.twilight.bots.companion.survival.AutonomousRoutineGoal;
 import com.twilight.bots.companion.survival.BasicCrafter;
 import com.twilight.bots.companion.survival.CompanionChestGoal;
 import com.twilight.bots.companion.survival.CompanionDigGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
+import com.twilight.bots.companion.survival.CompanionProgressPlanner;
 import com.twilight.bots.companion.survival.CompanionSmeltGoal;
 import com.twilight.bots.companion.survival.LiveRecipeResolver;
 import com.twilight.bots.companion.survival.MovementAssist;
+import com.twilight.bots.companion.survival.WorldScanner;
 import com.twilight.bots.config.BotProfile;
 import com.twilight.bots.config.TwilightConfig;
 import net.minecraft.core.BlockPos;
@@ -42,6 +45,7 @@ public final class CompanionManager {
     private final Set<String> invitedBots = ConcurrentHashMap.newKeySet();
     private final Map<String, BlockPos> lastDeathPositions = new ConcurrentHashMap<>();
     private final Map<String, Long> pendingRespawns = new ConcurrentHashMap<>();
+    private int periodicSaveTicks = 0;
     private volatile TwilightConfig config;
     private volatile Consumer<CompanionEntity> lowHealthListener;
     private volatile Consumer<CompanionEntity> joinListener;
@@ -176,7 +180,11 @@ public final class CompanionManager {
             String deadId = normalizeId(dead.getBotId());
             lastDeathPositions.put(deadId, pos);
             activeCompanions.remove(deadId);
-            if (invitedBots.contains(deadId)) {
+            boolean willRespawn = invitedBots.contains(deadId);
+            if (dead.level() instanceof ServerLevel deadLevel) {
+                CompanionPlayerStateStore.savePostDeath(deadLevel.getServer(), dead, pos, willRespawn);
+            }
+            if (willRespawn) {
                 pendingRespawns.put(deadId, System.currentTimeMillis() + 3_000L);
                 dead.sayInChat("died... respawning in 3s.");
             }
@@ -203,7 +211,8 @@ public final class CompanionManager {
             if (!invitedBots.contains(botId)) {
                 continue;
             }
-            spawn(server, botId, null).ifPresent(respawned -> respawned.sayInChat("respawned."));
+            spawnInternal(server, botId, null, false, true)
+                    .ifPresent(respawned -> respawned.sayInChat("respawned."));
         }
     }
 
@@ -228,6 +237,24 @@ public final class CompanionManager {
                 }
             }
         }
+        CompanionProgressPlanner.tickAll(server, this, getActiveCompanions().values());
+        periodicSaveTicks++;
+        if (periodicSaveTicks >= 15) {
+            periodicSaveTicks = 0;
+            saveAllActive(server, true);
+        }
+    }
+
+    /**
+     * Flushes all active companion inventories, gear, HP/hunger, waypoints, and progression to disk.
+     */
+    public void saveAllActive(MinecraftServer server, boolean wasActive) {
+        if (server == null) {
+            return;
+        }
+        for (CompanionEntity companion : getActiveCompanions().values()) {
+            CompanionPlayerStateStore.saveCompanion(server, companion, wasActive);
+        }
     }
 
     public Map<String, CompanionEntity> getActiveCompanions() {
@@ -244,6 +271,83 @@ public final class CompanionManager {
     }
 
     public Optional<CompanionEntity> spawn(MinecraftServer server, String rawBotId, Vec3 explicitPos) {
+        return spawnInternal(server, rawBotId, explicitPos, false, false);
+    }
+
+    /**
+     * Rejoins a companion at her previously saved world coordinates & dimension (if valid),
+     * restoring full inventory, armor, health, hunger, waypoints, and autonomous progression.
+     */
+    public Optional<CompanionEntity> spawnRestoringSavedWorldPosition(MinecraftServer server, String rawBotId) {
+        return spawnInternal(server, rawBotId, null, true, false);
+    }
+
+    /**
+     * Teleports a player cleanly (even across dimensions) directly to the companion's exact
+     * live location, or to her saved world coordinates if currently unloaded/offline.
+     */
+    public ActionResult teleportPlayerToCompanion(MinecraftServer server, ServerPlayer player, String rawBotId) {
+        if (server == null || player == null) {
+            return ActionResult.failure("player_required");
+        }
+        String botId = normalizeId(rawBotId);
+        Optional<CompanionEntity> live = getCompanion(server, botId);
+        if (live.isPresent()) {
+            CompanionEntity companion = live.get();
+            if (companion.level() instanceof ServerLevel targetLevel) {
+                player.teleportTo(
+                        targetLevel,
+                        companion.getX(),
+                        companion.getY(),
+                        companion.getZ(),
+                        java.util.Set.of(),
+                        player.getYRot(),
+                        player.getXRot(),
+                        true
+                );
+                return ActionResult.success("teleported", Map.of(
+                        "bot_id", botId,
+                        "x", Math.round(companion.getX()),
+                        "y", Math.round(companion.getY()),
+                        "z", Math.round(companion.getZ())
+                ));
+            }
+        }
+        Optional<CompanionPlayerStateStore.SavedCompanionState> savedOpt =
+                CompanionPlayerStateStore.loadCompanion(server, botId);
+        if (savedOpt.isPresent() && savedOpt.get().hasPosition()) {
+            var saved = savedOpt.get();
+            ServerLevel fallback = player.level() instanceof ServerLevel sl ? sl : server.overworld();
+            ServerLevel targetLevel = CompanionPlayerStateStore.resolveTargetLevel(server, saved.dimensionId(), fallback);
+            if (targetLevel != null && CompanionPlayerStateStore.isUsableSavedPosition(targetLevel, saved.x(), saved.y(), saved.z())) {
+                player.teleportTo(
+                        targetLevel,
+                        saved.x(),
+                        saved.y(),
+                        saved.z(),
+                        java.util.Set.of(),
+                        player.getYRot(),
+                        player.getXRot(),
+                        true
+                );
+                return ActionResult.success("teleported_to_saved_spot", Map.of(
+                        "bot_id", botId,
+                        "x", Math.round(saved.x()),
+                        "y", Math.round(saved.y()),
+                        "z", Math.round(saved.z())
+                ));
+            }
+        }
+        return ActionResult.failure("companion_not_found");
+    }
+
+    private Optional<CompanionEntity> spawnInternal(
+            MinecraftServer server,
+            String rawBotId,
+            Vec3 explicitPos,
+            boolean useSavedPositionIfAvailable,
+            boolean isPostDeathRespawn
+    ) {
         if (server == null) {
             return Optional.empty();
         }
@@ -256,6 +360,7 @@ public final class CompanionManager {
             if (explicitPos != null) {
                 current.teleportTo(explicitPos.x, explicitPos.y, explicitPos.z);
             }
+            CompanionPlayerStateStore.saveCompanion(server, current, true);
             return existing;
         }
 
@@ -267,7 +372,18 @@ public final class CompanionManager {
             return Optional.empty();
         }
 
+        Optional<CompanionPlayerStateStore.SavedCompanionState> savedOpt =
+                CompanionPlayerStateStore.loadCompanion(server, botId);
+
         Vec3 spawnPos = explicitPos;
+        if (spawnPos == null && useSavedPositionIfAvailable && savedOpt.isPresent()) {
+            CompanionPlayerStateStore.SavedCompanionState saved = savedOpt.get();
+            ServerLevel savedLevel = CompanionPlayerStateStore.resolveTargetLevel(server, saved.dimensionId(), targetLevel);
+            if (saved.hasPosition() && CompanionPlayerStateStore.isUsableSavedPosition(savedLevel, saved.x(), saved.y(), saved.z())) {
+                targetLevel = savedLevel;
+                spawnPos = saved.positionVec();
+            }
+        }
         if (spawnPos == null) {
             ServerPlayer anchorPlayer = findPreferredPlayer(server, profile.getOwner());
             if (anchorPlayer != null && anchorPlayer.level() instanceof ServerLevel playerLevel) {
@@ -287,6 +403,34 @@ public final class CompanionManager {
         companion.setPos(spawnPos.x, spawnPos.y, spawnPos.z);
         companion.configureIdentity(profile.getBotId(), profile.getDisplayName(), profile.getOwner());
         companion.setMode(CompanionMode.ROAM);
+
+        boolean restoredSavedState = false;
+        if (savedOpt.isPresent()) {
+            CompanionPlayerStateStore.SavedCompanionState saved = savedOpt.get();
+            boolean keepItems = !isPostDeathRespawn && !saved.postDeathPending();
+            if (saved.entityTag() != null) {
+                companion.importSnapshotTag(saved.entityTag(), server.registryAccess(), keepItems);
+                companion.setPos(spawnPos.x, spawnPos.y, spawnPos.z);
+                if (useSavedPositionIfAvailable && saved.hasPosition()) {
+                    companion.setYRot(saved.yRot());
+                    companion.setXRot(saved.xRot());
+                }
+                restoredSavedState = true;
+            }
+            if (saved.lastDeathPos() != null) {
+                lastDeathPositions.putIfAbsent(botId, saved.lastDeathPos());
+                companion.setLastDeathPos(saved.lastDeathPos());
+            }
+            String safeName = (profile.getDisplayName() == null || profile.getDisplayName().isBlank())
+                    ? profile.getBotId()
+                    : profile.getDisplayName().trim();
+            companion.setCustomName(net.minecraft.network.chat.Component.literal(safeName));
+            companion.setCustomNameVisible(true);
+            if (companion.getOwnerName().isBlank() && profile.getOwner() != null && !profile.getOwner().isBlank()) {
+                companion.configureIdentity(profile.getBotId(), safeName, profile.getOwner());
+            }
+        }
+
         attachEntity(botId, companion);
 
         BlockPos previousDeath = lastDeathPositions.get(botId);
@@ -300,9 +444,11 @@ public final class CompanionManager {
             return Optional.empty();
         }
 
-        LOGGER.info("Spawned companion '{}' ({}) at ({}, {}, {})",
+        CompanionPlayerStateStore.saveCompanion(server, companion, true);
+        LOGGER.info("Spawned companion '{}' ({}) at ({}, {}, {}) restored={}",
                 botId, profile.getDisplayName(),
-                Math.round(spawnPos.x), Math.round(spawnPos.y), Math.round(spawnPos.z));
+                Math.round(spawnPos.x), Math.round(spawnPos.y), Math.round(spawnPos.z),
+                restoredSavedState);
         if (joinListener != null) {
             joinListener.accept(companion);
         }
@@ -314,13 +460,28 @@ public final class CompanionManager {
     }
 
     public boolean despawn(MinecraftServer server, String rawBotId) {
+        return despawnInternal(server, rawBotId, false);
+    }
+
+    /**
+     * Despawns a companion while preserving persistent playerdata on disk.
+     *
+     * @param keepActiveOnRejoin true on server/world shutdown so companions rejoin automatically next time,
+     *                           false on explicit user Dismiss so they stay dismissed until invited again.
+     */
+    private boolean despawnInternal(MinecraftServer server, String rawBotId, boolean keepActiveOnRejoin) {
         String botId = normalizeId(rawBotId);
         boolean wasInvited = invitedBots.remove(botId);
         boolean hadPendingRespawn = pendingRespawns.remove(botId) != null;
         boolean removedAny = false;
+        boolean savedEntitySnapshot = false;
 
         CompanionEntity tracked = activeCompanions.remove(botId);
         if (tracked != null) {
+            if (server != null && tracked.isAlive() && !tracked.isDeadOrDying()) {
+                CompanionPlayerStateStore.saveCompanion(server, tracked, keepActiveOnRejoin);
+                savedEntitySnapshot = true;
+            }
             if (!tracked.isRemoved()) {
                 tracked.remove(Entity.RemovalReason.DISCARDED);
             }
@@ -335,14 +496,21 @@ public final class CompanionManager {
                         e -> !e.isRemoved() && botId.equals(normalizeId(e.getBotId()))
                 );
                 for (CompanionEntity orphan : orphans) {
+                    if (!savedEntitySnapshot && orphan.isAlive() && !orphan.isDeadOrDying()) {
+                        CompanionPlayerStateStore.saveCompanion(server, orphan, keepActiveOnRejoin);
+                        savedEntitySnapshot = true;
+                    }
                     orphan.remove(Entity.RemovalReason.DISCARDED);
                     removedAny = true;
                 }
             }
+            if (!savedEntitySnapshot) {
+                CompanionPlayerStateStore.markActiveFlag(server, botId, keepActiveOnRejoin);
+            }
         }
 
         if (removedAny || wasInvited || hadPendingRespawn) {
-            LOGGER.info("Despawned companion '{}'.", botId);
+            LOGGER.info("Despawned companion '{}' (keepActiveOnRejoin={}).", botId, keepActiveOnRejoin);
             if (leaveListener != null) {
                 leaveListener.accept(botId);
             }
@@ -356,15 +524,29 @@ public final class CompanionManager {
     }
 
     public void despawnAll(MinecraftServer server) {
+        despawnAllInternal(server, false);
+    }
+
+    /**
+     * Called on world/server stopping: persists every active companion with WasActive=true so they
+     * automatically pick up right where they left off (same inventory, gear, stats, position) on rejoin.
+     */
+    public void saveAndDespawnOnShutdown(MinecraftServer server) {
+        despawnAllInternal(server, true);
+    }
+
+    private void despawnAllInternal(MinecraftServer server, boolean keepActiveOnRejoin) {
         Set<String> allKnown = ConcurrentHashMap.newKeySet();
         allKnown.addAll(activeCompanions.keySet());
         allKnown.addAll(invitedBots);
         allKnown.addAll(pendingRespawns.keySet());
         for (String botId : allKnown) {
-            despawn(server, botId);
+            despawnInternal(server, botId, keepActiveOnRejoin);
         }
         invitedBots.clear();
         pendingRespawns.clear();
+        CompanionProgressPlanner.clearState();
+        WorldScanner.clearCache();
         activeCompanions.clear();
         if (server != null) {
             for (ServerLevel level : server.getAllLevels()) {
@@ -373,6 +555,12 @@ public final class CompanionManager {
                         e -> !e.isRemoved()
                 );
                 for (CompanionEntity entity : remaining) {
+                    String remId = normalizeId(entity.getBotId());
+                    if (entity.isAlive() && !entity.isDeadOrDying()) {
+                        CompanionPlayerStateStore.saveCompanion(server, entity, keepActiveOnRejoin);
+                    } else {
+                        CompanionPlayerStateStore.markActiveFlag(server, remId, keepActiveOnRejoin);
+                    }
                     entity.remove(Entity.RemovalReason.DISCARDED);
                 }
             }
@@ -384,8 +572,18 @@ public final class CompanionManager {
             return;
         }
         for (BotProfile bot : config.getEnabledBots()) {
-            if (bot.isAutoJoin() && !bot.isInviteOnly() && getCompanion(bot.getBotId()).isEmpty()) {
-                spawn(server, bot.getBotId(), null);
+            String botId = normalizeId(bot.getBotId());
+            if (getCompanion(server, botId).isPresent()) {
+                continue;
+            }
+            Optional<CompanionPlayerStateStore.SavedCompanionState> savedOpt =
+                    CompanionPlayerStateStore.loadCompanion(server, botId);
+            if (savedOpt.isPresent()) {
+                if (savedOpt.get().wasActive()) {
+                    spawnRestoringSavedWorldPosition(server, botId);
+                }
+            } else if (bot.isAutoJoin() && !bot.isInviteOnly()) {
+                spawn(server, botId, null);
             }
         }
     }
@@ -427,11 +625,13 @@ public final class CompanionManager {
                 return ActionResult.success("roaming", companion.toStatusMap());
             });
             case "follow" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                companion.setAutoProgress(false);
                 companion.setTargetPlayerName(arg);
                 companion.setMode(CompanionMode.FOLLOW);
                 return ActionResult.success("following", companion.toStatusMap());
             });
             case "guard" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                companion.setAutoProgress(false);
                 companion.setTargetPlayerName(arg);
                 companion.setAttackTargetFilter("");
                 companion.setMode(CompanionMode.GUARD);
@@ -443,15 +643,18 @@ public final class CompanionManager {
                 return ActionResult.success("attacking", companion.toStatusMap());
             });
             case "come", "here" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                companion.setAutoProgress(false);
                 companion.setTargetPlayerName(arg);
                 companion.setMode(CompanionMode.COME);
                 return ActionResult.success("coming", companion.toStatusMap());
             });
             case "stay", "stop", "idle" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                companion.setAutoProgress(false);
                 companion.setMode(CompanionMode.STAY);
                 return ActionResult.success("staying", companion.toStatusMap());
             });
             case "sit" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                companion.setAutoProgress(false);
                 companion.setMode(CompanionMode.SIT);
                 return ActionResult.success("sitting", companion.toStatusMap());
             });
@@ -463,6 +666,7 @@ public final class CompanionManager {
                 return ActionResult.success("awake", companion.toStatusMap());
             });
             case "sleep" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                companion.setAutoProgress(false);
                 companion.setMode(CompanionMode.SLEEP);
                 return ActionResult.success("seeking_bed", companion.toStatusMap());
             });
@@ -592,30 +796,100 @@ public final class CompanionManager {
                 ));
             });
             case "hunt" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                if (companion.level() instanceof ServerLevel level) {
+                    boolean animalNearby = AutonomousRoutineGoal.findNearestFoodAnimal(level, companion, 16.0) != null;
+                    if (!animalNearby) {
+                        if (!companion.onGround()) {
+                            return ActionResult.failure("hunt_not_on_ground");
+                        }
+                        int y = companion.blockPosition().getY();
+                        if (y < 52 && !level.canSeeSky(companion.blockPosition())) {
+                            ServerPlayer owner = findPreferredPlayer(server, companion.getOwnerName());
+                            Direction dir = owner != null ? owner.getDirection() : companion.getDirection();
+                            companion.startDigTask(CompanionDigGoal.DigStyle.SURFACE, dir, 32, 1);
+                            companion.enqueueSteps(List.of(new CompanionEntity.QueuedStep("hunt", "")));
+                            companion.sayInChat("underground at Y=" + y + ", heading to surface to hunt!");
+                            return ActionResult.success("surfacing_to_hunt", companion.toStatusMap());
+                        }
+                    }
+                }
                 companion.setMode(CompanionMode.HUNT);
                 return ActionResult.success("hunting", companion.toStatusMap());
             });
             case "store", "deposit" -> withCompanion(server, botId, ownerAuthorized, companion -> {
-                DropRequest req = parseDropArg(arg.isBlank() ? "all" : arg);
-                companion.startChestTask(CompanionChestGoal.Operation.STORE, req.itemQuery(), req.count());
+                ChestRequest req = parseChestArg(arg);
+                BlockPos fixed = resolveExplicitChestTarget(server, companion, req.targetChest());
+                companion.startChestTask(
+                        CompanionChestGoal.Operation.STORE, req.itemQuery(), req.count(),
+                        fixed != null ? "" : req.targetChest(), fixed
+                );
                 return ActionResult.success("storing_in_chest", Map.of(
                         "bot_id", botId,
                         "item", req.itemQuery(),
-                        "count", req.count()
+                        "count", req.count(),
+                        "chest", req.targetChest()
                 ));
             });
             case "take", "grab" -> withCompanion(server, botId, ownerAuthorized, companion -> {
-                DropRequest req = parseDropArg(arg.isBlank() ? "all" : arg);
-                companion.startChestTask(CompanionChestGoal.Operation.TAKE, req.itemQuery(), req.count());
+                ChestRequest req = parseChestArg(arg);
+                BlockPos fixed = resolveExplicitChestTarget(server, companion, req.targetChest());
+                companion.startChestTask(
+                        CompanionChestGoal.Operation.TAKE, req.itemQuery(), req.count(),
+                        fixed != null ? "" : req.targetChest(), fixed
+                );
                 return ActionResult.success("taking_from_chest", Map.of(
                         "bot_id", botId,
                         "item", req.itemQuery(),
-                        "count", req.count()
+                        "count", req.count(),
+                        "chest", req.targetChest()
                 ));
             });
             case "view_chest", "chest" -> withCompanion(server, botId, ownerAuthorized, companion -> {
-                companion.startChestTask(CompanionChestGoal.Operation.VIEW, "", 0);
-                return ActionResult.success("viewing_chest", Map.of("bot_id", botId));
+                String label = (arg == null) ? "" : arg.trim().replaceFirst("^@", "");
+                BlockPos fixed = resolveExplicitChestTarget(server, companion, label);
+                companion.startChestTask(
+                        CompanionChestGoal.Operation.VIEW, "", 0,
+                        fixed != null ? "" : label, fixed
+                );
+                return ActionResult.success("viewing_chest", Map.of("bot_id", botId, "chest", label));
+            });
+            case "setchest", "mark_chest", "save_chest" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                if (!(companion.level() instanceof ServerLevel level)) {
+                    return ActionResult.failure("no_server_level");
+                }
+                String chestLabel = CompanionEntity.normalizePlaceName(arg.isBlank() ? "base" : arg);
+                if (chestLabel.isEmpty()) {
+                    chestLabel = "base";
+                }
+                ServerPlayer owner = findPreferredPlayer(server, companion.getOwnerName());
+                BlockPos anchor = (owner != null && owner.level() == level) ? owner.blockPosition() : companion.blockPosition();
+                BlockPos foundChest = CompanionChestGoal.findNearestStorage(level, anchor, 8, 4);
+                if (foundChest == null) {
+                    foundChest = CompanionChestGoal.findNearestStorage(level, companion.blockPosition(), 10, 4);
+                }
+                if (foundChest == null) {
+                    companion.sayInChat("no chest nearby to mark as " + chestLabel + ".");
+                    return ActionResult.failure("no_chest_nearby");
+                }
+                String cleanKey = chestLabel.endsWith("_chest")
+                        ? chestLabel.substring(0, chestLabel.length() - 6)
+                        : chestLabel;
+                if (!cleanKey.isEmpty()) {
+                    companion.rememberPlace(cleanKey, foundChest);
+                    companion.rememberPlace(cleanKey + "_chest", foundChest);
+                } else {
+                    companion.rememberPlace(chestLabel, foundChest);
+                }
+                String recordKey = cleanKey.isEmpty() ? chestLabel : cleanKey;
+                companion.recordActionResult("marked chest '" + recordKey + "' at " + foundChest.getX() + "," + foundChest.getY() + "," + foundChest.getZ());
+                companion.sayInChat("marked chest '" + recordKey + "' at " + foundChest.getX() + ", " + foundChest.getY() + ", " + foundChest.getZ() + ".");
+                return ActionResult.success("marked_chest", Map.of(
+                        "bot_id", botId,
+                        "chest", recordKey,
+                        "x", foundChest.getX(),
+                        "y", foundChest.getY(),
+                        "z", foundChest.getZ()
+                ));
             });
             case "remember", "mark" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 String placeName = CompanionEntity.normalizePlaceName(arg.isBlank() ? "base" : arg);
@@ -670,14 +944,40 @@ public final class CompanionManager {
                 if (updated == null) {
                     return ActionResult.failure("unknown_behavior_flag");
                 }
+                if ("auto_progress".equals(updated)) {
+                    companion.setAutoProgress(enabled);
+                }
                 companion.recordActionResult("behavior " + updated + "=" + (enabled ? "on" : "off"));
                 return ActionResult.success("behavior_updated", Map.of(
                         "bot_id", botId, "flag", updated, "enabled", enabled
                 ));
             });
+            case "progress", "auto_progress", "autoprogress" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                String cleanArg = arg == null ? "" : arg.trim().toLowerCase();
+                boolean nextState;
+                if (cleanArg.equals("off") || cleanArg.equals("false") || cleanArg.equals("stop") || cleanArg.equals("0")) {
+                    nextState = false;
+                } else if (cleanArg.equals("on") || cleanArg.equals("true") || cleanArg.equals("start") || cleanArg.equals("1")) {
+                    nextState = true;
+                } else {
+                    nextState = !companion.isAutoProgress();
+                }
+                companion.setAutoProgress(nextState);
+                if (nextState) {
+                    if (companion.getMode() == CompanionMode.SIT || companion.getMode() == CompanionMode.STAY
+                            || companion.getMode() == CompanionMode.IDLE || companion.getMode() == CompanionMode.FOLLOW) {
+                        companion.setMode(CompanionMode.ROAM);
+                    }
+                    companion.recordActionResult("auto-progress ON (twins helping each other)");
+                } else {
+                    companion.recordActionResult("auto-progress OFF");
+                }
+                return ActionResult.success(nextState ? "auto_progress_on" : "auto_progress_off", companion.toStatusMap());
+            });
             case "surface" -> withCompanion(server, botId, ownerAuthorized, companion -> {
-                companion.startDigTask(CompanionDigGoal.DigStyle.SURFACE, companion.getDirection(), 10, 1);
-                return ActionResult.success("surfacing", Map.of("bot_id", botId));
+                int steps = isInteger(arg) ? Math.max(12, Math.min(48, Integer.parseInt(arg.trim()))) : 32;
+                companion.startDigTask(CompanionDigGoal.DigStyle.SURFACE, companion.getDirection(), steps, 1);
+                return ActionResult.success("surfacing", Map.of("bot_id", botId, "steps", steps));
             });
             case "chain" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 if (arg.isBlank()) {
@@ -830,14 +1130,76 @@ public final class CompanionManager {
         return server.getPlayerList().getPlayers().stream().findFirst().orElse(null);
     }
 
-    private static String normalizeId(String rawBotId) {
-        return (rawBotId == null || rawBotId.isBlank()) ? "default" : rawBotId.trim().toLowerCase();
+    private String normalizeId(String rawBotId) {
+        String norm = (rawBotId == null || rawBotId.isBlank()) ? "default" : rawBotId.trim().toLowerCase();
+        return config.findBot(norm).map(BotProfile::getBotId).orElse(norm);
     }
 
     public record DropRequest(String itemQuery, int count) {
     }
 
+    public record ChestRequest(String itemQuery, int count, String targetChest) {
+    }
+
     public record MineRequest(String blockQuery, int count) {
+    }
+
+    public static ChestRequest parseChestArg(String rawArg) {
+        if (rawArg == null || rawArg.isBlank()) {
+            return new ChestRequest("all", Integer.MAX_VALUE, "");
+        }
+        String working = rawArg.trim();
+        String targetChest = "";
+
+        int atIdx = working.indexOf('@');
+        if (atIdx >= 0) {
+            targetChest = working.substring(atIdx + 1).trim();
+            working = working.substring(0, atIdx).trim();
+        } else {
+            var prep = java.util.regex.Pattern.compile(
+                    "^(.*?)\\s+(?:in|into|from)\\s+(?:the\\s+)?([a-z0-9_,-]+(?:\\s+[a-z0-9_,-]+)?)(?:\\s+chest)?$",
+                    java.util.regex.Pattern.CASE_INSENSITIVE
+            ).matcher(working);
+            if (prep.matches()) {
+                working = prep.group(1).trim();
+                targetChest = prep.group(2).trim();
+            }
+        }
+        targetChest = normalizeChestLabelArg(targetChest);
+        DropRequest drop = parseDropArg(working.isBlank() ? "all" : working);
+        return new ChestRequest(drop.itemQuery(), drop.count(), targetChest);
+    }
+
+    private static String normalizeChestLabelArg(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String trimmed = raw.trim().toLowerCase().replaceAll("\\s+", "_");
+        if ("chest".equals(trimmed) || "the_chest".equals(trimmed)) {
+            return "";
+        }
+        return trimmed;
+    }
+
+    private static BlockPos resolveExplicitChestTarget(MinecraftServer server, CompanionEntity companion, String targetChest) {
+        if (targetChest == null || targetChest.isBlank() || !(companion.level() instanceof ServerLevel level)) {
+            return null;
+        }
+        String trimmed = targetChest.trim().toLowerCase();
+        if ("here".equals(trimmed) || "this".equals(trimmed) || "my".equals(trimmed) || "mine".equals(trimmed)) {
+            ServerPlayer owner = findPreferredPlayer(server, companion.getOwnerName());
+            BlockPos anchor = (owner != null && owner.level() == level) ? owner.blockPosition() : companion.blockPosition();
+            return CompanionChestGoal.findNearestStorage(level, anchor, 8, 4);
+        }
+        String[] coordParts = trimmed.split("[,\\s_]+");
+        if (coordParts.length == 3 && isInteger(coordParts[0]) && isInteger(coordParts[1]) && isInteger(coordParts[2])) {
+            return new BlockPos(
+                    Integer.parseInt(coordParts[0]),
+                    Integer.parseInt(coordParts[1]),
+                    Integer.parseInt(coordParts[2])
+            );
+        }
+        return null;
     }
 
     public static DropRequest parseDropArg(String rawArg) {

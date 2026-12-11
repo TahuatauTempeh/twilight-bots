@@ -53,6 +53,7 @@ public final class CompanionGatherGoal extends Goal {
     private final CompanionEntity companion;
     private final Map<BlockPos, Long> unreachableUntil = new HashMap<>();
     private final Deque<BlockPos> activeTreeQueue = new ArrayDeque<>();
+    private final PathObstacleBreaker obstacleBreaker = new PathObstacleBreaker();
 
     private BlockPos currentTarget;
     private BlockPos treeBasePos;
@@ -85,8 +86,11 @@ public final class CompanionGatherGoal extends Goal {
 
     @Override
     public void stop() {
-        if (currentTarget != null && companion.level() instanceof ServerLevel level) {
-            level.destroyBlockProgress(companion.getId(), currentTarget, -1);
+        if (companion.level() instanceof ServerLevel level) {
+            if (currentTarget != null) {
+                level.destroyBlockProgress(companion.getId(), currentTarget, -1);
+            }
+            obstacleBreaker.reset(level, companion);
         }
         currentTarget = null;
         treeBasePos = null;
@@ -157,6 +161,7 @@ public final class CompanionGatherGoal extends Goal {
             if (currentTarget != null) {
                 level.destroyBlockProgress(companion.getId(), currentTarget, -1);
             }
+            obstacleBreaker.reset(level, companion);
             currentTarget = pickNextTarget(level, task, normalizedQuery);
             breakTimer = 0;
             stuckTicks = 0;
@@ -164,7 +169,9 @@ public final class CompanionGatherGoal extends Goal {
             if (currentTarget == null) {
                 if (!minedAnyBlock) {
                     companion.recordActionResult("mine " + normalizedQuery + " FAILED: none nearby");
-                    companion.sayInChat("couldn't find any " + normalizedQuery.replace('_', ' ') + " nearby.");
+                    if (!companion.isAutoProgress()) {
+                        companion.sayInChat("couldn't find any " + normalizedQuery.replace('_', ' ') + " nearby.");
+                    }
                 }
                 finishGathering();
                 return;
@@ -185,6 +192,7 @@ public final class CompanionGatherGoal extends Goal {
 
         boolean canReachCleanly = visibleHit.isPresent() || (distSq <= MINE_REACH_SQ && isLogQuery(normalizedQuery));
         if (canReachCleanly) {
+            obstacleBreaker.reset(level, companion);
             companion.getNavigation().stop();
             stuckTicks = 0;
             BlockState targetState = level.getBlockState(currentTarget);
@@ -204,16 +212,9 @@ public final class CompanionGatherGoal extends Goal {
                 breakTimer = 0;
                 level.destroyBlockProgress(companion.getId(), currentTarget, -1);
                 if (isValidTarget(level, currentTarget, normalizedQuery)) {
-                    BlockState brokenState = level.getBlockState(currentTarget);
-                    Block.dropResources(
-                            brokenState,
-                            level,
-                            currentTarget,
-                            level.getBlockEntity(currentTarget),
-                            companion,
-                            companion.getMainHandItem()
-                    );
-                    if (level.destroyBlock(currentTarget, false, companion, 512)) {
+                    if (BlockInteractionHelper.breakAndCollectBlock(
+                            level, companion, currentTarget, companion.getMainHandItem()
+                    )) {
                         companion.decrementGatherTask();
                         companion.setLastGatheredQuery(normalizedQuery);
                         minedAnyBlock = true;
@@ -238,13 +239,21 @@ public final class CompanionGatherGoal extends Goal {
             level.destroyBlockProgress(companion.getId(), currentTarget, -1);
         }
 
+        if (obstacleBreaker.isBreaking()) {
+            if (obstacleBreaker.tickBreakIfBlocked(level, companion, currentTarget)) {
+                stuckTicks = 0;
+                lastCheckPos = companion.position();
+                return;
+            }
+        }
+
         if (navCooldown <= 0) {
             BlockPos walkTarget = isLogQuery(normalizedQuery) ? findGroundNear(level, currentTarget) : currentTarget;
             companion.getNavigation().moveTo(walkTarget.getX() + 0.5, walkTarget.getY(), walkTarget.getZ() + 0.5, 1.08);
             navCooldown = 12;
         }
 
-        stuckTicks++;
+        stuckTicks += companion.getNavigation().isDone() ? 2 : 1;
         // If target is directly overhead (e.g., tall birch/oak tree top) and out of reach,
         // pillar up quickly instead of waiting passively under the trunk!
         double horizDistSq = Math.pow(companion.getX() - targetCenter.x, 2)
@@ -256,17 +265,23 @@ public final class CompanionGatherGoal extends Goal {
             }
         }
 
-        if (stuckTicks % STUCK_CHECK_TICKS == 0) {
+        if (stuckTicks >= STUCK_CHECK_TICKS && (stuckTicks % STUCK_CHECK_TICKS == 0 || companion.getNavigation().isDone())) {
             Vec3 nowPos = companion.position();
-            if (MovementAssist.isStuck(lastCheckPos, nowPos)) {
-                handleStuckWhileGathering(level, currentTarget);
+            if (MovementAssist.isStuck(lastCheckPos, nowPos) || companion.getNavigation().isDone()) {
+                if (handleStuckWhileGathering(level, currentTarget)) {
+                    stuckTicks = 0;
+                    lastCheckPos = nowPos;
+                    return;
+                }
             } else {
                 stuckTicks = 0;
+                obstacleBreaker.resetProgressCounter();
             }
             lastCheckPos = nowPos;
         }
 
         if (stuckTicks >= GIVE_UP_STUCK_TICKS) {
+            obstacleBreaker.reset(level, companion);
             unreachableUntil.put(currentTarget.immutable(), System.currentTimeMillis() + BLACKLIST_MS);
             currentTarget = null;
             stuckTicks = 0;
@@ -352,23 +367,18 @@ public final class CompanionGatherGoal extends Goal {
         return target;
     }
 
-    private void handleStuckWhileGathering(ServerLevel level, BlockPos target) {
+    private boolean handleStuckWhileGathering(ServerLevel level, BlockPos target) {
         BlockPos feet = companion.blockPosition();
         if (target.getY() >= feet.getY() + 3) {
             if (MovementAssist.tryPillarUp(level, companion)) {
-                stuckTicks = 0;
-                return;
+                return true;
             }
         }
-        Vec3 dir = Vec3.atCenterOf(target).subtract(companion.position()).normalize();
-        BlockPos frontFace = BlockPos.containing(
-                companion.getX() + dir.x,
-                companion.getY() + 1.0,
-                companion.getZ() + dir.z
-        );
-        MovementAssist.tryClearSoftObstacle(level, companion, frontFace);
-        MovementAssist.tryClearSoftObstacle(level, companion, feet.above(2));
+        if (obstacleBreaker.tickBreakIfBlocked(level, companion, target)) {
+            return true;
+        }
         companion.triggerJump();
+        return false;
     }
 
     private void finishGathering() {

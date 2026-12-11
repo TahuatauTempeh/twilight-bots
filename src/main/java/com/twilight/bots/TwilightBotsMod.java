@@ -127,9 +127,6 @@ public final class TwilightBotsMod implements ModInitializer {
                 NaturalChatCommandParser.tryExecuteFromChat(
                         serverLevel.getServer(), companionManager, sender, text);
             }
-            for (var companion : companionManager.getActiveCompanions().values()) {
-                companion.notifyStatusChanged();
-            }
         });
         eventBridge.registerHooks();
         TwilightCommands.register(companionManager, bridgeManager);
@@ -224,7 +221,7 @@ public final class TwilightBotsMod implements ModInitializer {
                     Map.of("world_name", worldContext.worldName())
             ));
         }
-        companionManager.despawnAll(server);
+        companionManager.saveAndDespawnOnShutdown(server);
         bridgeManager.stop();
         statusSnapshot.clear();
         eventBridge.resetWorldState();

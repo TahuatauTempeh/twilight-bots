@@ -50,8 +50,18 @@ public final class AutonomousRoutineGoal extends Goal {
             return false;
         }
         if (mode == CompanionMode.HUNT) {
-            huntTarget = findNearestFoodAnimal(level);
-            return huntTarget != null;
+            if (!companion.onGround()) {
+                companion.recordActionResult("hunt FAILED: not grounded");
+                companion.setMode(CompanionMode.ROAM);
+                return false;
+            }
+            huntTarget = findNearestFoodAnimal(level, companion, HUNT_RANGE);
+            if (huntTarget == null) {
+                companion.recordActionResult("hunt FAILED: no animals nearby");
+                companion.setMode(CompanionMode.ROAM);
+                return false;
+            }
+            return true;
         }
         if (mode != CompanionMode.ROAM) {
             return false;
@@ -68,9 +78,9 @@ public final class AutonomousRoutineGoal extends Goal {
             companion.notifyStatusChanged();
         }
 
-        // Only hunt autonomously if genuinely starving with zero food
-        if (companion.getHunger() <= STARVING_HUNGER_THRESHOLD && !hasAnyFoodInBackpack(companion)) {
-            huntTarget = findNearestFoodAnimal(level);
+        // Only hunt autonomously if genuinely starving with zero food and grounded
+        if (companion.onGround() && companion.getHunger() <= STARVING_HUNGER_THRESHOLD && !hasAnyFoodInBackpack(companion)) {
+            huntTarget = findNearestFoodAnimal(level, companion, HUNT_RANGE);
             return huntTarget != null;
         }
         return false;
@@ -119,10 +129,13 @@ public final class AutonomousRoutineGoal extends Goal {
         }
     }
 
-    private Animal findNearestFoodAnimal(ServerLevel level) {
+    public static Animal findNearestFoodAnimal(ServerLevel level, CompanionEntity companion, double range) {
+        if (level == null || companion == null) {
+            return null;
+        }
         List<Animal> animals = level.getEntitiesOfClass(
                 Animal.class,
-                companion.getBoundingBox().inflate(HUNT_RANGE, 5.0, HUNT_RANGE),
+                companion.getBoundingBox().inflate(range, 5.0, range),
                 animal -> animal.isAlive() && !animal.isBaby()
         );
         return animals.stream()

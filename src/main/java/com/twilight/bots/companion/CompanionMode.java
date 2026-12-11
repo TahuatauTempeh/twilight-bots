@@ -33,6 +33,20 @@ public enum CompanionMode {
         return wireName;
     }
 
+    /**
+     * Converts transient task modes (whose active task payloads are not persisted across restarts)
+     * back to {@link #ROAM}, while keeping persistent stance modes intact.
+     */
+    public static CompanionMode sanitizeForRestore(CompanionMode mode) {
+        if (mode == null) {
+            return ROAM;
+        }
+        return switch (mode) {
+            case ROAM, FOLLOW, GUARD, STAY, SIT, IDLE -> mode;
+            default -> ROAM;
+        };
+    }
+
     public static CompanionMode fromWireName(String raw) {
         if (raw == null || raw.isBlank()) {
             return IDLE;

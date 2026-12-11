@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
@@ -161,5 +162,29 @@ public final class BlockInteractionHelper {
             return false;
         }
         return level.isUnobstructed(state, pos, CollisionContext.of(companion));
+    }
+
+    /**
+     * Breaks {@code pos} using {@code tool} with real loot drops and immediately sweeps
+     * those drops into {@code companion}'s backpack (recording {@code pos} so bounced/delayed
+     * drops are also picked up cleanly instead of left behind).
+     */
+    public static boolean breakAndCollectBlock(
+            ServerLevel level, CompanionEntity companion, BlockPos pos, ItemStack tool
+    ) {
+        if (level == null || companion == null || pos == null) {
+            return false;
+        }
+        BlockState state = level.getBlockState(pos);
+        if (state.isAir()) {
+            return false;
+        }
+        Block.dropResources(state, level, pos, level.getBlockEntity(pos), companion, tool);
+        boolean destroyed = level.destroyBlock(pos, false, companion, 512);
+        if (destroyed) {
+            companion.recordBrokenBlockPos(pos);
+            companion.collectDropsAroundBlock(level, pos, 2.25);
+        }
+        return destroyed;
     }
 }

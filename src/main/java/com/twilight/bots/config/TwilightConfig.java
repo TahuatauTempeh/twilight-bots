@@ -65,8 +65,14 @@ public final class TwilightConfig {
             return Optional.empty();
         }
         String normalized = botId.trim().toLowerCase();
-        return bots.stream()
+        Optional<BotProfile> exact = bots.stream()
                 .filter(bot -> bot.getBotId().equals(normalized))
+                .findFirst();
+        if (exact.isPresent()) {
+            return exact;
+        }
+        return bots.stream()
+                .filter(bot -> bot.getDisplayName().equalsIgnoreCase(normalized))
                 .findFirst();
     }
 }

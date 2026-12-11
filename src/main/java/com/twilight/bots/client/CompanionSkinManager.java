@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -29,6 +30,15 @@ public final class CompanionSkinManager {
 
     private final Path skinsDirectory;
     private final Map<String, Identifier> resolvedSkins = new ConcurrentHashMap<>();
+
+    private static CompanionSkinManager sharedInstance;
+
+    public static synchronized CompanionSkinManager getShared() {
+        if (sharedInstance == null) {
+            sharedInstance = new CompanionSkinManager();
+        }
+        return sharedInstance;
+    }
 
     public CompanionSkinManager() {
         this(FabricLoader.getInstance().getConfigDir().resolve(TwilightBotsMod.MOD_ID).resolve("skins"));
@@ -48,26 +58,48 @@ public final class CompanionSkinManager {
     }
 
     private Identifier loadSkinTexture(String botId) {
-        Path localPng = skinsDirectory.resolve(botId + ".png");
-        if (Files.isRegularFile(localPng)) {
-            Identifier dynamicId = Identifier.fromNamespaceAndPath(TwilightBotsMod.MOD_ID, "skins/" + botId);
-            try (InputStream in = Files.newInputStream(localPng)) {
-                NativeImage image = NativeImage.read(in);
-                DynamicTexture texture = new DynamicTexture(() -> "twilight_skin_" + botId, image);
-                Minecraft.getInstance().getTextureManager().register(dynamicId, texture);
-                LOGGER.info("Loaded custom skin for bot '{}' from {}", botId, localPng);
-                return dynamicId;
-            } catch (IOException | RuntimeException e) {
-                LOGGER.warn("Failed to load custom skin {} for bot '{}': {}", localPng, botId, e.getMessage());
+        List<String> candidates = new java.util.ArrayList<>();
+        candidates.add(botId);
+        TwilightBotsMod mod = TwilightBotsMod.getInstance();
+        if (mod != null && mod.getConfig() != null) {
+            mod.getConfig().findBot(botId).ifPresent(profile -> {
+                String profileId = sanitizeId(profile.getBotId());
+                if (!candidates.contains(profileId)) {
+                    candidates.add(profileId);
+                }
+                if (profile.getDisplayName() != null && !profile.getDisplayName().isBlank()) {
+                    String displaySlug = sanitizeId(profile.getDisplayName());
+                    if (!candidates.contains(displaySlug)) {
+                        candidates.add(displaySlug);
+                    }
+                }
+            });
+        }
+
+        for (String cand : candidates) {
+            Path localPng = skinsDirectory.resolve(cand + ".png");
+            if (Files.isRegularFile(localPng)) {
+                Identifier dynamicId = Identifier.fromNamespaceAndPath(TwilightBotsMod.MOD_ID, "skins/" + botId);
+                try (InputStream in = Files.newInputStream(localPng)) {
+                    NativeImage image = NativeImage.read(in);
+                    DynamicTexture texture = new DynamicTexture(() -> "twilight_skin_" + botId, image);
+                    Minecraft.getInstance().getTextureManager().register(dynamicId, texture);
+                    LOGGER.info("Loaded custom skin for bot '{}' from {}", botId, localPng);
+                    return dynamicId;
+                } catch (IOException | RuntimeException e) {
+                    LOGGER.warn("Failed to load custom skin {} for bot '{}': {}", localPng, botId, e.getMessage());
+                }
             }
         }
 
-        Identifier packTexture = Identifier.fromNamespaceAndPath(
-                TwilightBotsMod.MOD_ID,
-                "textures/entity/skins/" + botId + ".png"
-        );
-        if (Minecraft.getInstance().getResourceManager().getResource(packTexture).isPresent()) {
-            return packTexture;
+        for (String cand : candidates) {
+            Identifier packTexture = Identifier.fromNamespaceAndPath(
+                    TwilightBotsMod.MOD_ID,
+                    "textures/entity/skins/" + cand + ".png"
+            );
+            if (Minecraft.getInstance().getResourceManager().getResource(packTexture).isPresent()) {
+                return packTexture;
+            }
         }
 
         return DefaultPlayerSkin.getDefaultTexture();

@@ -51,6 +51,11 @@ public final class TwilightCommands {
                                         .executes(ctx -> handleDismiss(
                                                 ctx.getSource(), companionManager,
                                                 StringArgumentType.getString(ctx, "bot_id")))))
+                        .then(Commands.literal("tp")
+                                .then(Commands.argument("bot_id", StringArgumentType.word())
+                                        .executes(ctx -> handleTeleportToBot(
+                                                ctx.getSource(), companionManager,
+                                                StringArgumentType.getString(ctx, "bot_id")))))
                         .then(Commands.literal("list")
                                 .executes(ctx -> {
                                     Map<String, CompanionEntity> active = companionManager.getActiveCompanions();
@@ -127,6 +132,26 @@ public final class TwilightCommands {
             return 1;
         }
         source.sendFailure(Component.literal("[Twilight] Failed to invite bot: " + botId));
+        return 0;
+    }
+
+    private static int handleTeleportToBot(CommandSourceStack source, CompanionManager manager, String botId) {
+        ServerPlayer player = source.getPlayer();
+        if (player == null) {
+            source.sendFailure(Component.literal("[Twilight] Only a player can teleport to a companion."));
+            return 0;
+        }
+        if (!isAuthorizedOwner(source, manager, botId)) {
+            source.sendFailure(Component.literal(
+                    "[Twilight] Only " + manager.getRequiredOwnerName(botId) + " can teleport to " + botId + "!"));
+            return 0;
+        }
+        ActionResult res = manager.teleportPlayerToCompanion(source.getServer(), player, botId);
+        if (res.ok()) {
+            source.sendSuccess(() -> Component.literal("[Twilight] Teleported to " + botId + "."), false);
+            return 1;
+        }
+        source.sendFailure(Component.literal("[Twilight] Could not find " + botId + " in world or saved state."));
         return 0;
     }
 

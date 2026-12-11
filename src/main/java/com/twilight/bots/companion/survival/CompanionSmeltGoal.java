@@ -46,6 +46,7 @@ public final class CompanionSmeltGoal extends Goal {
     );
 
     private final CompanionEntity companion;
+    private final PathObstacleBreaker obstacleBreaker = new PathObstacleBreaker();
     private BlockPos furnacePos;
     private BlockPos placedTempFurnacePos;
     private boolean loadedFurnace = false;
@@ -73,6 +74,9 @@ public final class CompanionSmeltGoal extends Goal {
 
     @Override
     public void stop() {
+        if (companion.level() instanceof ServerLevel level) {
+            obstacleBreaker.reset(level, companion);
+        }
         reclaimTempFurnaceIfAwayFromBase();
         furnacePos = null;
         placedTempFurnacePos = null;
@@ -109,6 +113,9 @@ public final class CompanionSmeltGoal extends Goal {
         Vec3 center = Vec3.atCenterOf(furnacePos);
         companion.getLookControl().setLookAt(center.x, center.y, center.z);
         if (companion.distanceToSqr(center) > USE_REACH_SQ) {
+            if (obstacleBreaker.tickApproachRecovery(level, companion, furnacePos)) {
+                return;
+            }
             if (navCooldown <= 0) {
                 companion.getNavigation().moveTo(center.x, center.y, center.z, 1.1);
                 navCooldown = 12;
@@ -121,6 +128,7 @@ public final class CompanionSmeltGoal extends Goal {
             return;
         }
 
+        obstacleBreaker.reset(level, companion);
         companion.getNavigation().stop();
         BlockEntity be = level.getBlockEntity(furnacePos);
         if (!(be instanceof AbstractFurnaceBlockEntity furnace)) {

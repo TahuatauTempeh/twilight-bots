@@ -168,7 +168,7 @@ public final class LocalHttpTransport implements BridgeTransport {
             return;
         }
         String botIdFilter = parseQueryParam(exchange.getRequestURI().getRawQuery(), "bot_id");
-        List<Map<String, Object>> events = bridgeManager.drainRecentEvents(botIdFilter)
+        List<Map<String, Object>> events = bridgeManager.pollRecentEventsForBot(botIdFilter)
                 .stream()
                 .map(BridgeJson::toEventMap)
                 .toList();

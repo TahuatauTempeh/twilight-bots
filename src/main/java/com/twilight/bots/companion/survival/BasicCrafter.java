@@ -487,7 +487,7 @@ public final class BasicCrafter {
         return switch (clean) {
             case "log", "logs", "wood", "woods" -> "log";
             case "block", "blocks", "any_block" -> "any_block";
-            case "plank", "planks", "wood_planks" -> "planks";
+            case "plank", "planks", "wood_planks", "oak_planks" -> "planks";
             case "cobble", "cobbles", "cobblestones" -> "cobblestone";
             case "stick", "sticks" -> "stick";
             case "sword", "wood_sword" -> "wooden_sword";

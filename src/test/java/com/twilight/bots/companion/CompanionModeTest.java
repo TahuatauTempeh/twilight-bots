@@ -31,5 +31,19 @@ class CompanionModeTest {
         CompanionManager.DropRequest badCount = CompanionManager.parseDropArg("cobblestone nope");
         assertEquals("cobblestone", badCount.itemQuery());
         assertEquals(Integer.MAX_VALUE, badCount.count());
+
+        CompanionManager.ChestRequest designated = CompanionManager.parseChestArg("iron_ingot 16 @ores");
+        assertEquals("iron_ingot", designated.itemQuery());
+        assertEquals(16, designated.count());
+        assertEquals("ores", designated.targetChest());
+
+        CompanionManager.ChestRequest natural = CompanionManager.parseChestArg("cobblestone in food_chest");
+        assertEquals("cobblestone", natural.itemQuery());
+        assertEquals(Integer.MAX_VALUE, natural.count());
+        assertEquals("food_chest", natural.targetChest());
+
+        CompanionManager.ChestRequest onlyChest = CompanionManager.parseChestArg("@base");
+        assertEquals("all", onlyChest.itemQuery());
+        assertEquals("base", onlyChest.targetChest());
     }
 }
