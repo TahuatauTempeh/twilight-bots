@@ -37,7 +37,7 @@ public final class CompanionEntityRenderer
     public void extractRenderState(CompanionEntity entity, CompanionRenderState state, float partialTick) {
         super.extractRenderState(entity, state, partialTick);
         state.botId = entity.getBotId();
-        state.isCrouching = entity.isSitting();
+        state.isCrouching = entity.isSitting() || entity.isEmoteCrouching();
     }
 
     @Override

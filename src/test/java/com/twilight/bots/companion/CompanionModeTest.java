@@ -15,6 +15,12 @@ class CompanionModeTest {
         assertEquals(CompanionMode.STAY, CompanionMode.fromWireName("stop"));
         assertEquals(CompanionMode.STAY, CompanionMode.fromWireName("stand"));
         assertEquals(CompanionMode.SIT, CompanionMode.fromWireName("sit"));
+        assertEquals(CompanionMode.BUILD, CompanionMode.fromWireName("build"));
+        assertEquals(CompanionMode.RANCH, CompanionMode.fromWireName("ranch"));
+        assertEquals(CompanionMode.FISH, CompanionMode.fromWireName("fish"));
+        assertEquals(CompanionMode.ROAM, CompanionMode.sanitizeForRestore(CompanionMode.BUILD));
+        assertEquals(CompanionMode.ROAM, CompanionMode.sanitizeForRestore(CompanionMode.RANCH));
+        assertEquals(CompanionMode.ROAM, CompanionMode.sanitizeForRestore(CompanionMode.FISH));
         assertEquals(CompanionMode.IDLE, CompanionMode.fromWireName("unknown-value"));
     }
 

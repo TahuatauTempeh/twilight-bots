@@ -1,11 +1,14 @@
 package com.twilight.bots.companion;
 
 import com.twilight.bots.companion.survival.AutonomousRoutineGoal;
+import com.twilight.bots.companion.survival.CompanionBuildGoal;
 import com.twilight.bots.companion.survival.CompanionChestGoal;
 import com.twilight.bots.companion.survival.CompanionCraftGoal;
 import com.twilight.bots.companion.survival.CompanionDigGoal;
 import com.twilight.bots.companion.survival.CompanionFarmGoal;
+import com.twilight.bots.companion.survival.CompanionFishGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
+import com.twilight.bots.companion.survival.CompanionRanchGoal;
 import com.twilight.bots.companion.survival.CompanionSmeltGoal;
 import com.twilight.bots.companion.survival.CompanionSurvivalGoal;
 import com.twilight.bots.companion.survival.EquipmentSelector;
@@ -15,6 +18,7 @@ import com.twilight.bots.companion.survival.WorldScanner;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
@@ -22,12 +26,15 @@ import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.ContainerHelper;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
@@ -43,6 +50,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.FenceGateBlock;
@@ -89,6 +97,8 @@ public class CompanionEntity extends PathfinderMob {
             SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.STRING);
     private static final EntityDataAccessor<Boolean> DATA_AUTO_PROGRESS =
             SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.BOOLEAN);
+    private static final EntityDataAccessor<Boolean> DATA_EMOTE_CROUCH =
+            SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.BOOLEAN);
 
     public record QueuedStep(String action, String arg) {
     }
@@ -118,6 +128,9 @@ public class CompanionEntity extends PathfinderMob {
     private CompanionSmeltGoal.SmeltTask smeltTask;
     private CompanionDigGoal.DigTask digTask;
     private CompanionFarmGoal.FarmTask farmTask;
+    private CompanionBuildGoal.BuildTask buildTask;
+    private CompanionRanchGoal.RanchTask ranchTask;
+    private CompanionFishGoal.FishTask fishTask;
     private CompanionGatherGoal.GatherTask pendingFollowUpGather;
     private CompanionCraftGoal.CraftTask pendingFollowUpCraft;
     private BlockPos homePos;
@@ -126,6 +139,12 @@ public class CompanionEntity extends PathfinderMob {
     private int pickupScanTicks = 0;
     private int throwSuppressionTicks = 0;
     private final Map<BlockPos, Long> recentlyBrokenBlocks = new LinkedHashMap<>();
+    private final Map<java.util.UUID, Boolean> playerLastCrouch = new LinkedHashMap<>();
+    private final Map<java.util.UUID, Long> playerFirstCrouchMs = new LinkedHashMap<>();
+    private int crouchEmoteTicks = 0;
+    private int waveEmoteTicks = 0;
+    private int nodEmoteTicks = 0;
+    private long lastCrouchGreetMs = 0L;
     private int gateCheckTicks = 0;
     private long lastChatFeedbackMs = 0L;
     private boolean handlingBackpackChange = false;
@@ -152,7 +171,9 @@ public class CompanionEntity extends PathfinderMob {
                 handlingBackpackChange = true;
                 try {
                     CompanionMode activeMode = getMode();
-                    if (activeMode == CompanionMode.MINE || activeMode == CompanionMode.DIG || activeMode == CompanionMode.FARM) {
+                    if (activeMode == CompanionMode.MINE || activeMode == CompanionMode.DIG
+                            || activeMode == CompanionMode.FARM || activeMode == CompanionMode.BUILD
+                            || activeMode == CompanionMode.RANCH || activeMode == CompanionMode.FISH) {
                         EquipmentSelector.equipBestArmorAndShield(this);
                     } else {
                         EquipmentSelector.equipBestGear(this);
@@ -184,6 +205,7 @@ public class CompanionEntity extends PathfinderMob {
         builder.define(DATA_STATUS_NOTE, "");
         builder.define(DATA_INVENTORY_SUMMARY, "empty");
         builder.define(DATA_AUTO_PROGRESS, false);
+        builder.define(DATA_EMOTE_CROUCH, false);
     }
 
     @Override
@@ -197,6 +219,9 @@ public class CompanionEntity extends PathfinderMob {
         this.goalSelector.addGoal(3, new CompanionGatherGoal(this));
         this.goalSelector.addGoal(3, new CompanionDigGoal(this));
         this.goalSelector.addGoal(3, new CompanionFarmGoal(this));
+        this.goalSelector.addGoal(3, new CompanionBuildGoal(this));
+        this.goalSelector.addGoal(3, new CompanionRanchGoal(this));
+        this.goalSelector.addGoal(3, new CompanionFishGoal(this));
         this.goalSelector.addGoal(4, new AutonomousRoutineGoal(this));
         this.goalSelector.addGoal(5, new CompanionActionGoal(this));
         this.goalSelector.addGoal(6, new LookAtPlayerGoal(this, Player.class, 8.0F));
@@ -224,6 +249,7 @@ public class CompanionEntity extends PathfinderMob {
         super.aiStep();
         if (this.level() instanceof ServerLevel serverLevel && this.isAlive()) {
             survivalReflexes.tick(serverLevel, lowHealthListener);
+            tickEmotes(serverLevel);
             if (throwSuppressionTicks > 0) {
                 throwSuppressionTicks--;
             } else if (pickupScanTicks > 0) {
@@ -281,6 +307,136 @@ public class CompanionEntity extends PathfinderMob {
         serverLevel.getServer().getPlayerList().broadcastSystemMessage(
                 Component.literal("<" + label + "> " + message.trim()), false
         );
+    }
+
+    @Override
+    public boolean hurtServer(ServerLevel level, DamageSource source, float amount) {
+        if (amount > 0.0F && !source.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
+            if (this.isUsingItem() && this.getOffhandItem().is(Items.SHIELD) && isBlockableDamage(source)) {
+                ItemStack shield = this.getOffhandItem();
+                shield.hurtAndBreak(1, this, EquipmentSlot.OFFHAND);
+                this.playSound(SoundEvents.SHIELD_BLOCK.value(), 0.85F, 0.9F + this.getRandom().nextFloat() * 0.2F);
+                recordReflex("blocked hit with shield");
+                if (source.is(DamageTypeTags.IS_PROJECTILE) || amount <= 6.0F) {
+                    return false;
+                }
+                amount *= 0.2F;
+            }
+
+            if (amount >= this.getHealth() && tryUseTotemOfUndying(level)) {
+                return false;
+            }
+        }
+        return super.hurtServer(level, source, amount);
+    }
+
+    private static boolean isBlockableDamage(DamageSource source) {
+        return !source.is(DamageTypeTags.BYPASSES_SHIELD)
+                && !source.is(DamageTypeTags.IS_FALL)
+                && !source.is(DamageTypeTags.IS_DROWNING)
+                && !source.is(DamageTypeTags.IS_FIRE);
+    }
+
+    private boolean tryUseTotemOfUndying(ServerLevel level) {
+        boolean consumed = false;
+        ItemStack offhand = this.getOffhandItem();
+        ItemStack mainhand = this.getMainHandItem();
+        if (offhand.is(Items.TOTEM_OF_UNDYING)) {
+            offhand.shrink(1);
+            consumed = true;
+        } else if (mainhand.is(Items.TOTEM_OF_UNDYING)) {
+            mainhand.shrink(1);
+            consumed = true;
+        } else {
+            var bag = this.backpack.getContainer();
+            for (int i = 0; i < bag.getContainerSize(); i++) {
+                if (bag.getItem(i).is(Items.TOTEM_OF_UNDYING)) {
+                    bag.removeItem(i, 1);
+                    consumed = true;
+                    break;
+                }
+            }
+        }
+        if (!consumed) {
+            return false;
+        }
+        this.setHealth(4.0F);
+        this.removeAllEffects();
+        this.addEffect(new MobEffectInstance(MobEffects.REGENERATION, 900, 1));
+        this.addEffect(new MobEffectInstance(MobEffects.ABSORPTION, 100, 1));
+        this.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 800, 0));
+        this.playSound(SoundEvents.TOTEM_USE, 1.0F, 1.0F);
+        level.sendParticles(
+                ParticleTypes.TOTEM_OF_UNDYING,
+                this.getX(), this.getY() + 1.0, this.getZ(),
+                24, 0.4, 0.6, 0.4, 0.15
+        );
+        recordReflex("saved by totem");
+        notifyStatusChanged();
+        return true;
+    }
+
+    public boolean isEmoteCrouching() {
+        return this.entityData.get(DATA_EMOTE_CROUCH);
+    }
+
+    public void triggerEmote(String rawType) {
+        String type = rawType == null ? "wave" : rawType.trim().toLowerCase(Locale.ROOT);
+        switch (type) {
+            case "nod" -> this.nodEmoteTicks = 16;
+            case "crouch", "sneak", "bow" -> this.crouchEmoteTicks = 30;
+            default -> this.waveEmoteTicks = 18;
+        }
+    }
+
+    private void tickEmotes(ServerLevel level) {
+        // Respond with friendly crouch-spam when a nearby player crouch-spams at us while not busy
+        if (!isBusyWithTask() && !isSleeping() && !isSitting() && (this.tickCount % 4 == 0)) {
+            long now = System.currentTimeMillis();
+            for (Player p : level.players()) {
+                if (p.isSpectator() || this.distanceToSqr(p) > 36.0) continue;
+                boolean nowCrouching = p.isShiftKeyDown();
+                boolean prevCrouching = playerLastCrouch.getOrDefault(p.getUUID(), false);
+                playerLastCrouch.put(p.getUUID(), nowCrouching);
+                if (nowCrouching && !prevCrouching) {
+                    Long firstMs = playerFirstCrouchMs.get(p.getUUID());
+                    if (firstMs != null && (now - firstMs) <= 1_500L && (now - lastCrouchGreetMs) >= 6_000L) {
+                        playerFirstCrouchMs.remove(p.getUUID());
+                        lastCrouchGreetMs = now;
+                        this.getLookControl().setLookAt(p, 35.0F, 35.0F);
+                        triggerEmote("crouch");
+                    } else {
+                        playerFirstCrouchMs.put(p.getUUID(), now);
+                    }
+                }
+            }
+        }
+
+        if (crouchEmoteTicks > 0) {
+            crouchEmoteTicks--;
+            boolean active = (crouchEmoteTicks / 5) % 2 == 1;
+            if (this.entityData.get(DATA_EMOTE_CROUCH) != active) {
+                this.entityData.set(DATA_EMOTE_CROUCH, active);
+                this.setPose(active ? Pose.CROUCHING : (isSitting() ? Pose.CROUCHING : Pose.STANDING));
+            }
+            if (crouchEmoteTicks == 0) {
+                this.entityData.set(DATA_EMOTE_CROUCH, false);
+                this.setPose(isSitting() ? Pose.CROUCHING : Pose.STANDING);
+            }
+        }
+
+        if (waveEmoteTicks > 0) {
+            waveEmoteTicks--;
+            if (waveEmoteTicks % 6 == 5) {
+                this.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
+            }
+        }
+
+        if (nodEmoteTicks > 0) {
+            nodEmoteTicks--;
+            float pitchOffset = ((nodEmoteTicks / 4) % 2 == 1) ? 24.0F : -6.0F;
+            this.setXRot(pitchOffset);
+        }
     }
 
     @Override
@@ -582,6 +738,45 @@ public class CompanionEntity extends PathfinderMob {
         this.farmTask = null;
     }
 
+    public CompanionBuildGoal.BuildTask getBuildTask() {
+        return buildTask;
+    }
+
+    public void startBuildTask(CompanionBuildGoal.BuildTask task) {
+        this.buildTask = task;
+        this.setMode(CompanionMode.BUILD);
+    }
+
+    public void clearBuildTask() {
+        this.buildTask = null;
+    }
+
+    public CompanionRanchGoal.RanchTask getRanchTask() {
+        return ranchTask;
+    }
+
+    public void startRanchTask(CompanionRanchGoal.Operation op, String filter, int maxActions) {
+        this.ranchTask = new CompanionRanchGoal.RanchTask(op, filter, maxActions);
+        this.setMode(CompanionMode.RANCH);
+    }
+
+    public void clearRanchTask() {
+        this.ranchTask = null;
+    }
+
+    public CompanionFishGoal.FishTask getFishTask() {
+        return fishTask;
+    }
+
+    public void startFishTask(int maxCatches) {
+        this.fishTask = new CompanionFishGoal.FishTask(maxCatches);
+        this.setMode(CompanionMode.FISH);
+    }
+
+    public void clearFishTask() {
+        this.fishTask = null;
+    }
+
     public CompanionBehaviorConfig getBehaviors() {
         return behaviors;
     }
@@ -741,6 +936,7 @@ public class CompanionEntity extends PathfinderMob {
         CompanionMode m = getMode();
         return m == CompanionMode.MINE || m == CompanionMode.CRAFT || m == CompanionMode.CHEST
                 || m == CompanionMode.SMELT || m == CompanionMode.DIG || m == CompanionMode.FARM
+                || m == CompanionMode.BUILD || m == CompanionMode.RANCH || m == CompanionMode.FISH
                 || m == CompanionMode.GOTO || m == CompanionMode.RECOVER;
     }
 
@@ -813,6 +1009,19 @@ public class CompanionEntity extends PathfinderMob {
         }
         if (safeMode != CompanionMode.FARM) {
             this.farmTask = null;
+        }
+        if (safeMode != CompanionMode.BUILD) {
+            this.buildTask = null;
+        }
+        if (safeMode != CompanionMode.RANCH) {
+            this.ranchTask = null;
+        }
+        if (safeMode != CompanionMode.FISH) {
+            this.fishTask = null;
+        }
+        if (safeMode != CompanionMode.FOLLOW && safeMode != CompanionMode.GUARD
+                && safeMode != CompanionMode.ROAM && safeMode != CompanionMode.STAY && isPassenger()) {
+            this.stopRiding();
         }
         if (safeMode != CompanionMode.GOTO) {
             this.gotoPos = null;

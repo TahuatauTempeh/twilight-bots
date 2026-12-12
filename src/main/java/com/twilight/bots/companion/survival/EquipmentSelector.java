@@ -8,6 +8,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.equipment.Equippable;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.List;
@@ -46,10 +47,46 @@ public final class EquipmentSelector {
                 equippedCount++;
             }
         }
-        if (equipShieldIfAvailable(companion)) {
+        if (ensureGoldArmorInNether(companion)) {
+            equippedCount++;
+        }
+        if (equipOffhandDefense(companion)) {
             equippedCount++;
         }
         return equippedCount;
+    }
+
+    /**
+     * Ensures at least one golden armor piece is worn while inside the Nether so Piglins stay peaceful.
+     */
+    public static boolean ensureGoldArmorInNether(CompanionEntity companion) {
+        if (companion == null || companion.level() == null || companion.level().dimension() != Level.NETHER) {
+            return false;
+        }
+        for (EquipmentSlot slot : ARMOR_SLOTS) {
+            String equippedId = CompanionInventory.getItemId(companion.getItemBySlot(slot)).toLowerCase();
+            if (equippedId.startsWith("golden_")) {
+                return false;
+            }
+        }
+        SimpleContainer container = companion.getBackpack().getContainer();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack candidate = container.getItem(i);
+            if (candidate.isEmpty()) continue;
+            String id = CompanionInventory.getItemId(candidate).toLowerCase();
+            if (!id.startsWith("golden_")) continue;
+            Equippable eq = candidate.get(DataComponents.EQUIPPABLE);
+            if (eq == null || !ARMOR_SLOTS.contains(eq.slot())) continue;
+            ItemStack chosen = container.removeItem(i, 1);
+            ItemStack prev = companion.getItemBySlot(eq.slot());
+            if (!prev.isEmpty()) {
+                companion.getBackpack().addItem(prev);
+            }
+            companion.setItemSlot(eq.slot(), chosen);
+            companion.recordReflex("wore gold armor in Nether");
+            return true;
+        }
+        return false;
     }
 
     public static boolean equipBestWeapon(CompanionEntity companion) {
@@ -373,16 +410,41 @@ public final class EquipmentSelector {
         return true;
     }
 
-    private static boolean equipShieldIfAvailable(CompanionEntity companion) {
-        if (!companion.getItemBySlot(EquipmentSlot.OFFHAND).isEmpty()) {
+    private static boolean equipOffhandDefense(CompanionEntity companion) {
+        ItemStack currentOff = companion.getItemBySlot(EquipmentSlot.OFFHAND);
+        boolean criticalHealth = companion.getHealth() <= 10.0F;
+        SimpleContainer container = companion.getBackpack().getContainer();
+
+        if (criticalHealth && !currentOff.is(Items.TOTEM_OF_UNDYING)) {
+            for (int i = 0; i < container.getContainerSize(); i++) {
+                ItemStack candidate = container.getItem(i);
+                if (candidate.is(Items.TOTEM_OF_UNDYING)) {
+                    ItemStack totem = container.removeItem(i, 1);
+                    if (!currentOff.isEmpty()) {
+                        companion.getBackpack().addItem(currentOff);
+                    }
+                    companion.setItemSlot(EquipmentSlot.OFFHAND, totem);
+                    return true;
+                }
+            }
+        }
+
+        if (!currentOff.isEmpty()) {
             return false;
         }
-        SimpleContainer container = companion.getBackpack().getContainer();
         for (int i = 0; i < container.getContainerSize(); i++) {
             ItemStack candidate = container.getItem(i);
             if (candidate.is(Items.SHIELD)) {
                 ItemStack shield = container.removeItem(i, 1);
                 companion.setItemSlot(EquipmentSlot.OFFHAND, shield);
+                return true;
+            }
+        }
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack candidate = container.getItem(i);
+            if (candidate.is(Items.TOTEM_OF_UNDYING)) {
+                ItemStack totem = container.removeItem(i, 1);
+                companion.setItemSlot(EquipmentSlot.OFFHAND, totem);
                 return true;
             }
         }

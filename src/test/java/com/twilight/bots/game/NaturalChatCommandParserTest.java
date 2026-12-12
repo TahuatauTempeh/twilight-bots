@@ -11,6 +11,7 @@ import com.twilight.bots.companion.survival.MovementAssist;
 import com.twilight.bots.companion.survival.SurvivalReflexController;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -338,5 +339,61 @@ class NaturalChatCommandParserTest {
         assertTrue(tpBase.isEmpty() || !"tp_player".equals(tpBase.get().action()));
         var tpHome = NaturalChatCommandParser.parse("teleport to home", "ZackRyanK");
         assertTrue(tpHome.isEmpty() || !"tp_player".equals(tpHome.get().action()));
+    }
+
+    @Test
+    void parsesV090BuildChoresBoatsCrosshairAndSquadClauses() {
+        var shelter = NaturalChatCommandParser.parse("tahucchi build a shelter", "TahuAtauTempeh");
+        assertTrue(shelter.isPresent());
+        assertEquals("build", shelter.get().action());
+        assertEquals("shelter", shelter.get().arg());
+
+        var bridge = NaturalChatCommandParser.parse("tahucchi build a bridge 10", "TahuAtauTempeh");
+        assertTrue(bridge.isPresent());
+        assertEquals("build", bridge.get().action());
+        assertEquals("bridge 10", bridge.get().arg());
+
+        var stairs = NaturalChatCommandParser.parse("tahucchi build a staircase up 6", "TahuAtauTempeh");
+        assertTrue(stairs.isPresent());
+        assertEquals("build", stairs.get().action());
+        assertEquals("staircase up 6", stairs.get().arg());
+
+        var breed = NaturalChatCommandParser.parse("tahucchi breed the cows", "TahuAtauTempeh");
+        assertTrue(breed.isPresent());
+        assertEquals("breed", breed.get().action());
+        assertEquals("cows", breed.get().arg());
+
+        var shear = NaturalChatCommandParser.parse("tahucchi shear sheep", "TahuAtauTempeh");
+        assertTrue(shear.isPresent());
+        assertEquals("shear", shear.get().action());
+
+        var fish = NaturalChatCommandParser.parse("tahucchi go fish 7", "TahuAtauTempeh");
+        assertTrue(fish.isPresent());
+        assertEquals("fish", fish.get().action());
+        assertEquals("7", fish.get().arg());
+
+        var sort = NaturalChatCommandParser.parse("tahucchi sort your chests", "TahuAtauTempeh");
+        assertTrue(sort.isPresent());
+        assertEquals("sort", sort.get().action());
+
+        var boat = NaturalChatCommandParser.parse("tahucchi hop in the boat", "TahuAtauTempeh");
+        assertTrue(boat.isPresent());
+        assertEquals("boat", boat.get().action());
+
+        var dismount = NaturalChatCommandParser.parse("tahucchi dismount", "TahuAtauTempeh");
+        assertTrue(dismount.isPresent());
+        assertEquals("dismount", dismount.get().action());
+
+        assertTrue(LookTargetResolver.containsLookReference("tahucchi mine that block"));
+        assertTrue(LookTargetResolver.containsLookReference("build a shelter here"));
+        assertFalse(LookTargetResolver.containsLookReference("tahucchi follow me"));
+
+        var clauses = NaturalChatCommandParser.splitSquadClauses(
+                "Tahucchi mine iron, Waguri chop oak",
+                Map.of("tahucchi", "tahucchi", "waguri", "waguri")
+        );
+        assertEquals(2, clauses.size());
+        assertTrue(clauses.get(0).targetBots().contains("tahucchi"));
+        assertTrue(clauses.get(1).targetBots().contains("waguri"));
     }
 }

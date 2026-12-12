@@ -3,21 +3,29 @@ package com.twilight.bots.game;
 import com.twilight.bots.companion.CompanionEntity;
 import com.twilight.bots.companion.CompanionManager;
 import com.twilight.bots.companion.survival.BasicCrafter;
+import com.twilight.bots.companion.survival.CompanionBuildGoal;
 import com.twilight.bots.companion.survival.CompanionDigGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.GatherHint;
 import com.twilight.bots.companion.survival.MovementAssist;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -99,6 +107,21 @@ public final class NaturalChatCommandParser {
     private static final Pattern FARM_PATTERN = Pattern.compile(
             "\\b(?:harvest|farm)\\s*(?:the\\s+|some\\s+|all\\s+)?([a-z0-9_]+)?"
     );
+    private static final Pattern BUILD_PATTERN = Pattern.compile(
+            "\\bbuild\\s+(?:a\\s+|an\\s+|me\\s+a\\s+|the\\s+|some\\s+)?(shelter|hut|house|cabin|bridge|staircase|stairs|wall)\\b(?:\\s+(up|down))?(?:\\s+(\\d{1,2}))?"
+    );
+    private static final Pattern BREED_PATTERN = Pattern.compile(
+            "\\bbreed\\s*(?:the\\s+|some\\s+|all\\s+)?(cows?|sheep|pigs?|chickens?|animals?)?"
+    );
+    private static final Pattern FISH_PATTERN = Pattern.compile(
+            "\\b(?:go\\s+)?fish(?:ing)?(?:\\s+(\\d{1,2}))?\\b"
+    );
+    private static final Pattern SQUAD_WORD_PATTERN = Pattern.compile(
+            "\\b(?:everyone|everybody|all\\s+bots|all\\s+of\\s+you|squad|team|girls|guys)\\b"
+    );
+
+    public record SquadClause(Set<String> targetBots, String clauseText) {
+    }
 
     private NaturalChatCommandParser() {
     }
@@ -134,19 +157,27 @@ public final class NaturalChatCommandParser {
             return false;
         }
 
-        // First check if any active companion was explicitly addressed by name
-        boolean anyExplicitlyAddressed = false;
+        // First check if a squad group phrase or active companion(s) were explicitly addressed
+        boolean squadAddressed = SQUAD_WORD_PATTERN.matcher(lower).find();
+        Set<String> activeNamesLower = new LinkedHashSet<>();
+        Map<String, String> nameToBotId = new LinkedHashMap<>();
+        Set<String> explicitlyMentionedBots = new LinkedHashSet<>();
+
         for (Map.Entry<String, CompanionEntity> entry : active.entrySet()) {
             String botId = entry.getKey();
             CompanionEntity companion = entry.getValue();
             String displayName = companion.getCustomName() != null
                     ? companion.getCustomName().getString().toLowerCase(Locale.ROOT)
                     : botId;
+            activeNamesLower.add(botId.toLowerCase(Locale.ROOT));
+            activeNamesLower.add(displayName);
+            nameToBotId.put(botId.toLowerCase(Locale.ROOT), botId);
+            nameToBotId.put(displayName, botId);
             if (containsWord(lower, botId) || containsWord(lower, displayName)) {
-                anyExplicitlyAddressed = true;
-                break;
+                explicitlyMentionedBots.add(botId);
             }
         }
+        boolean anyExplicitlyAddressed = squadAddressed || !explicitlyMentionedBots.isEmpty();
 
         // In solo singleplayer with exactly 1 active companion, allow direct natural commands
         // without having to type the bot's name every time (skip first-person statements like "i am ...").
@@ -160,160 +191,303 @@ public final class NaturalChatCommandParser {
             return false;
         }
 
+        // Split multi-bot squad instructions (e.g., "Tahucchi mine iron, Waguri chop oak")
+        if (explicitlyMentionedBots.size() >= 2 && !squadAddressed) {
+            boolean anyClauseRan = false;
+            for (SquadClause sc : splitSquadClauses(message, nameToBotId)) {
+                for (String targetBotId : sc.targetBots()) {
+                    CompanionEntity targetComp = active.get(targetBotId);
+                    if (targetComp != null && executeSingleBotMessage(
+                            server, manager, sender, senderName, targetBotId, targetComp, sc.clauseText())) {
+                        anyClauseRan = true;
+                    }
+                }
+            }
+            if (anyClauseRan) {
+                return true;
+            }
+        }
+
         boolean executedAny = false;
         for (Map.Entry<String, CompanionEntity> entry : active.entrySet()) {
             String botId = entry.getKey();
             CompanionEntity companion = entry.getValue();
-            String displayName = companion.getCustomName() != null
-                    ? companion.getCustomName().getString().toLowerCase(Locale.ROOT)
-                    : botId;
-
-            if (anyExplicitlyAddressed && !containsWord(lower, botId) && !containsWord(lower, displayName)) {
+            if (!squadAddressed && anyExplicitlyAddressed && !explicitlyMentionedBots.contains(botId)) {
                 continue;
             }
-
-            Optional<ParsedChatAction> parsedOpt = parse(message, senderName);
-            if (parsedOpt.isEmpty()) {
-                continue;
-            }
-            ParsedChatAction parsed = parsedOpt.get();
-            if ("mine".equals(parsed.action())) {
-                Vec3 focus = resolveFocusPoint(parsed.spatialHint(), sender, companion);
-                CompanionManager.MineRequest req = CompanionManager.parseMineArg(parsed.arg());
-                String normalized = CompanionGatherGoal.normalizeBlockQuery(req.blockQuery());
-                if (!normalized.isEmpty()) {
-                    companion.clearPendingFollowUps();
-                    companion.startGatherTask(normalized, req.count(), parsed.singleTreeMode(), parsed.spatialHint(), focus);
-                    companion.notifyStatusChanged();
-                    LOGGER.info("[NaturalChat] {} -> mine {} (count={}, singleTree={}, hint={})",
-                            botId, normalized, req.count(), parsed.singleTreeMode(), parsed.spatialHint());
-                    executedAny = true;
-                }
-            } else if ("drop".equals(parsed.action())) {
-                if (companion.level() instanceof ServerLevel level) {
-                    CompanionManager.DropRequest drop = CompanionManager.parseDropArg(parsed.arg());
-                    String query = "__recent__".equals(drop.itemQuery())
-                            ? (companion.getLastGatheredQuery().isBlank() ? "all" : companion.getLastGatheredQuery())
-                            : drop.itemQuery();
-                    int dropped = companion.dropItemsToward(level, query, drop.count(), sender.position());
-                    LOGGER.info("[NaturalChat] {} -> drop {} (count={}, dropped={})",
-                            botId, query, drop.count(), dropped);
-                    if (dropped > 0) {
-                        executedAny = true;
-                    } else {
-                        companion.sayInChat("don't have any " + query.replace('_', ' ') + " in my bag.");
-                    }
-                }
-            } else if ("dig".equals(parsed.action())) {
-                CompanionDigGoal.DigStyle style;
-                if (parsed.arg().startsWith("clear")) {
-                    style = CompanionDigGoal.DigStyle.CLEAR;
-                } else if (parsed.arg().startsWith("down")) {
-                    style = CompanionDigGoal.DigStyle.DOWN;
-                } else {
-                    style = CompanionDigGoal.DigStyle.TUNNEL;
-                }
-                int length = style == CompanionDigGoal.DigStyle.CLEAR ? 3 : 6;
-                int width = 3;
-                Matcher num = NUMBER_PATTERN.matcher(parsed.arg());
-                if (num.find()) {
-                    length = Math.max(2, Math.min(12, Integer.parseInt(num.group(1))));
-                    if (style == CompanionDigGoal.DigStyle.CLEAR) {
-                        width = num.find() ? Math.max(2, Math.min(9, Integer.parseInt(num.group(1)))) : length;
-                    }
-                }
-                companion.clearPendingFollowUps();
-                companion.startDigTask(style, sender.getDirection(), length, width);
-                companion.notifyStatusChanged();
-                LOGGER.info("[NaturalChat] {} -> dig {} (dir={}, len={}, w={})",
-                        botId, style, sender.getDirection(), length, width);
+            if (executeSingleBotMessage(server, manager, sender, senderName, botId, companion, message)) {
                 executedAny = true;
-            } else if ("setchest".equals(parsed.action()) && companion.level() instanceof ServerLevel level) {
-                BlockPos foundChest = com.twilight.bots.companion.survival.CompanionChestGoal.findNearestStorage(
-                        level, sender.blockPosition(), 8, 4
-                );
-                if (foundChest == null) {
-                    foundChest = com.twilight.bots.companion.survival.CompanionChestGoal.findNearestStorage(
-                            level, companion.blockPosition(), 8, 4
-                    );
-                }
-                String cleanKey = CompanionEntity.normalizePlaceName(parsed.arg());
-                if (cleanKey.endsWith("_chest")) {
-                    cleanKey = cleanKey.substring(0, cleanKey.length() - 6);
-                }
-                if (foundChest == null || cleanKey.isEmpty()) {
-                    companion.sayInChat("stand near a chest to mark it.");
-                } else {
-                    companion.rememberPlace(cleanKey, foundChest);
-                    companion.rememberPlace(cleanKey + "_chest", foundChest);
-                    companion.recordActionResult("marked chest '" + cleanKey + "'");
-                    companion.sayInChat("marked chest '" + cleanKey + "' at "
-                            + foundChest.getX() + ", " + foundChest.getY() + ", " + foundChest.getZ() + ".");
-                    executedAny = true;
-                }
-            } else if (("store".equals(parsed.action()) || "take".equals(parsed.action()) || "view_chest".equals(parsed.action()))
-                    && (parsed.arg().contains("@here") || parsed.arg().contains("@this") || parsed.arg().contains("@my") || parsed.arg().contains("@mine"))
-                    && companion.level() instanceof ServerLevel level) {
-                BlockPos senderChest = com.twilight.bots.companion.survival.CompanionChestGoal.findNearestStorage(
-                        level, sender.blockPosition(), 8, 4
-                );
-                String rewrittenArg = senderChest != null
-                        ? parsed.arg().replaceFirst("@(?:here|this|my|mine)", "@" + senderChest.getX() + "," + senderChest.getY() + "," + senderChest.getZ())
-                        : parsed.arg().replaceFirst("@(?:here|this|my|mine)", "");
-                boolean isOwner = manager.canPlayerControlInvite(botId, senderName, server.isDedicatedServer(), false);
-                var result = manager.executeAction(server, botId, parsed.action(), rewrittenArg.trim(), isOwner);
-                if (result.handled() && result.ok()) {
-                    executedAny = true;
-                } else {
-                    emitFailureFeedback(companion, parsed.action(), rewrittenArg, result.message());
-                }
-            } else if ("pillar_and_chop".equals(parsed.action())) {
-                if (companion.level() instanceof ServerLevel level) {
-                    boolean pillared = MovementAssist.tryPillarUp(level, companion);
-                    if (!pillared) {
-                        companion.sayInChat("no solid blocks to pillar up with.");
-                    }
-                    companion.clearPendingFollowUps();
-                    companion.startGatherTask("log", 24, true, parsed.spatialHint(),
-                            resolveFocusPoint(parsed.spatialHint(), sender, companion));
-                    companion.notifyStatusChanged();
-                    LOGGER.info("[NaturalChat] {} -> pillar_and_chop (pillared={})", botId, pillared);
-                    executedAny = true;
-                }
-            } else if ("tp_player".equals(parsed.action())) {
-                String tpTarget = parsed.arg() == null ? "" : parsed.arg().trim().toLowerCase(Locale.ROOT);
-                boolean matchesThisBot = "you".equals(tpTarget) || "yourself".equals(tpTarget)
-                        || tpTarget.equals(botId) || tpTarget.equals(displayName);
-                if (!matchesThisBot) {
-                    continue;
-                }
-                boolean isOwner = manager.canPlayerControlInvite(botId, senderName, server.isDedicatedServer(), false);
-                if (!isOwner) {
-                    companion.sayInChat("only my owner can teleport to me.");
-                } else {
-                    var res = manager.teleportPlayerToCompanion(server, sender, botId);
-                    if (res.ok()) {
-                        LOGGER.info("[NaturalChat] teleported {} -> {}", senderName, botId);
-                        executedAny = true;
-                        break; // Only teleport the player once per chat message
-                    } else {
-                        companion.sayInChat("couldn't locate me for teleport.");
-                    }
-                }
-            } else {
-                boolean isOwner = manager.canPlayerControlInvite(botId, senderName, server.isDedicatedServer(), false);
-                var result = manager.executeAction(server, botId, parsed.action(), parsed.arg(), isOwner);
-                if (result.handled() && result.ok()) {
-                    LOGGER.info("[NaturalChat] {} -> {} {}", botId, parsed.action(), parsed.arg());
-                    executedAny = true;
-                } else {
-                    LOGGER.info("[NaturalChat] {} -> {} {} failed ({})",
-                            botId, parsed.action(), parsed.arg(), result.message());
-                    emitFailureFeedback(companion, parsed.action(), parsed.arg(), result.message());
+                if ("tp_player".equals(parse(message, senderName).map(ParsedChatAction::action).orElse(""))) {
+                    break;
                 }
             }
         }
         return executedAny;
+    }
+
+    public static List<SquadClause> splitSquadClauses(String rawMessage, Map<String, String> nameToBotId) {
+        List<SquadClause> out = new ArrayList<>();
+        if (rawMessage == null || rawMessage.isBlank() || nameToBotId == null || nameToBotId.isEmpty()) {
+            return out;
+        }
+        String[] parts = rawMessage.split("\\s*(?:,|;|\\band\\b|\\bwhile\\b)\\s*");
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) continue;
+            String partLower = trimmed.toLowerCase(Locale.ROOT);
+            Set<String> targets = new LinkedHashSet<>();
+            for (Map.Entry<String, String> e : nameToBotId.entrySet()) {
+                if (containsWord(partLower, e.getKey())) {
+                    targets.add(e.getValue());
+                }
+            }
+            if (!targets.isEmpty()) {
+                out.add(new SquadClause(targets, trimmed));
+            }
+        }
+        return out;
+    }
+
+    private static boolean executeSingleBotMessage(
+            MinecraftServer server,
+            CompanionManager manager,
+            ServerPlayer sender,
+            String senderName,
+            String botId,
+            CompanionEntity companion,
+            String rawClause
+    ) {
+        String lower = rawClause.toLowerCase(Locale.ROOT).trim();
+        String displayName = companion.getCustomName() != null
+                ? companion.getCustomName().getString().toLowerCase(Locale.ROOT)
+                : botId;
+
+        // Crosshair raycast targeting ("mine that", "break that", "attack that", "go there", "open that chest", "build shelter here")
+        if (LookTargetResolver.containsLookReference(lower)) {
+            Optional<Boolean> crosshairHandled = tryExecuteCrosshairAction(server, manager, sender, senderName, botId, companion, lower);
+            if (crosshairHandled.isPresent()) {
+                return crosshairHandled.get();
+            }
+        }
+
+        Optional<ParsedChatAction> parsedOpt = parse(rawClause, senderName);
+        if (parsedOpt.isEmpty()) {
+            return false;
+        }
+        ParsedChatAction parsed = parsedOpt.get();
+        if ("mine".equals(parsed.action())) {
+            Vec3 focus = resolveFocusPoint(parsed.spatialHint(), sender, companion);
+            CompanionManager.MineRequest req = CompanionManager.parseMineArg(parsed.arg());
+            String normalized = CompanionGatherGoal.normalizeBlockQuery(req.blockQuery());
+            if (!normalized.isEmpty()) {
+                companion.clearPendingFollowUps();
+                companion.startGatherTask(normalized, req.count(), parsed.singleTreeMode(), parsed.spatialHint(), focus);
+                companion.notifyStatusChanged();
+                LOGGER.info("[NaturalChat] {} -> mine {} (count={}, singleTree={}, hint={})",
+                        botId, normalized, req.count(), parsed.singleTreeMode(), parsed.spatialHint());
+                return true;
+            }
+            return false;
+        }
+        if ("drop".equals(parsed.action())) {
+            if (companion.level() instanceof ServerLevel level) {
+                CompanionManager.DropRequest drop = CompanionManager.parseDropArg(parsed.arg());
+                String query = "__recent__".equals(drop.itemQuery())
+                        ? (companion.getLastGatheredQuery().isBlank() ? "all" : companion.getLastGatheredQuery())
+                        : drop.itemQuery();
+                int dropped = companion.dropItemsToward(level, query, drop.count(), sender.position());
+                LOGGER.info("[NaturalChat] {} -> drop {} (count={}, dropped={})", botId, query, drop.count(), dropped);
+                if (dropped > 0) {
+                    return true;
+                }
+                companion.sayInChat("don't have any " + query.replace('_', ' ') + " in my bag.");
+            }
+            return false;
+        }
+        if ("dig".equals(parsed.action())) {
+            CompanionDigGoal.DigStyle style;
+            if (parsed.arg().startsWith("clear")) {
+                style = CompanionDigGoal.DigStyle.CLEAR;
+            } else if (parsed.arg().startsWith("down")) {
+                style = CompanionDigGoal.DigStyle.DOWN;
+            } else {
+                style = CompanionDigGoal.DigStyle.TUNNEL;
+            }
+            int length = style == CompanionDigGoal.DigStyle.CLEAR ? 3 : 6;
+            int width = 3;
+            Matcher num = NUMBER_PATTERN.matcher(parsed.arg());
+            if (num.find()) {
+                length = Math.max(2, Math.min(12, Integer.parseInt(num.group(1))));
+                if (style == CompanionDigGoal.DigStyle.CLEAR) {
+                    width = num.find() ? Math.max(2, Math.min(9, Integer.parseInt(num.group(1)))) : length;
+                }
+            }
+            companion.clearPendingFollowUps();
+            companion.startDigTask(style, sender.getDirection(), length, width);
+            companion.notifyStatusChanged();
+            LOGGER.info("[NaturalChat] {} -> dig {} (dir={}, len={}, w={})",
+                    botId, style, sender.getDirection(), length, width);
+            return true;
+        }
+        if ("setchest".equals(parsed.action()) && companion.level() instanceof ServerLevel level) {
+            BlockPos foundChest = com.twilight.bots.companion.survival.CompanionChestGoal.findNearestStorage(
+                    level, sender.blockPosition(), 8, 4
+            );
+            if (foundChest == null) {
+                foundChest = com.twilight.bots.companion.survival.CompanionChestGoal.findNearestStorage(
+                        level, companion.blockPosition(), 8, 4
+                );
+            }
+            String cleanKey = CompanionEntity.normalizePlaceName(parsed.arg());
+            if (cleanKey.endsWith("_chest")) {
+                cleanKey = cleanKey.substring(0, cleanKey.length() - 6);
+            }
+            if (foundChest == null || cleanKey.isEmpty()) {
+                companion.sayInChat("stand near a chest to mark it.");
+                return false;
+            }
+            companion.rememberPlace(cleanKey, foundChest);
+            companion.rememberPlace(cleanKey + "_chest", foundChest);
+            companion.recordActionResult("marked chest '" + cleanKey + "'");
+            companion.sayInChat("marked chest '" + cleanKey + "' at "
+                    + foundChest.getX() + ", " + foundChest.getY() + ", " + foundChest.getZ() + ".");
+            return true;
+        }
+        if (("store".equals(parsed.action()) || "take".equals(parsed.action()) || "view_chest".equals(parsed.action()))
+                && (parsed.arg().contains("@here") || parsed.arg().contains("@this") || parsed.arg().contains("@my") || parsed.arg().contains("@mine"))
+                && companion.level() instanceof ServerLevel level) {
+            BlockPos senderChest = com.twilight.bots.companion.survival.CompanionChestGoal.findNearestStorage(
+                    level, sender.blockPosition(), 8, 4
+            );
+            String rewrittenArg = senderChest != null
+                    ? parsed.arg().replaceFirst("@(?:here|this|my|mine)", "@" + senderChest.getX() + "," + senderChest.getY() + "," + senderChest.getZ())
+                    : parsed.arg().replaceFirst("@(?:here|this|my|mine)", "");
+            boolean isOwner = manager.canPlayerControlInvite(botId, senderName, server.isDedicatedServer(), false);
+            var result = manager.executeAction(server, botId, parsed.action(), rewrittenArg.trim(), isOwner);
+            if (result.handled() && result.ok()) {
+                return true;
+            }
+            emitFailureFeedback(companion, parsed.action(), rewrittenArg, result.message());
+            return false;
+        }
+        if ("pillar_and_chop".equals(parsed.action())) {
+            if (companion.level() instanceof ServerLevel level) {
+                boolean pillared = MovementAssist.tryPillarUp(level, companion);
+                if (!pillared) {
+                    companion.sayInChat("no solid blocks to pillar up with.");
+                }
+                companion.clearPendingFollowUps();
+                companion.startGatherTask("log", 24, true, parsed.spatialHint(),
+                        resolveFocusPoint(parsed.spatialHint(), sender, companion));
+                companion.notifyStatusChanged();
+                LOGGER.info("[NaturalChat] {} -> pillar_and_chop (pillared={})", botId, pillared);
+                return true;
+            }
+            return false;
+        }
+        if ("tp_player".equals(parsed.action())) {
+            String tpTarget = parsed.arg() == null ? "" : parsed.arg().trim().toLowerCase(Locale.ROOT);
+            boolean matchesThisBot = "you".equals(tpTarget) || "yourself".equals(tpTarget)
+                    || tpTarget.equals(botId) || tpTarget.equals(displayName);
+            if (!matchesThisBot) {
+                return false;
+            }
+            boolean isOwner = manager.canPlayerControlInvite(botId, senderName, server.isDedicatedServer(), false);
+            if (!isOwner) {
+                companion.sayInChat("only my owner can teleport to me.");
+                return false;
+            }
+            var res = manager.teleportPlayerToCompanion(server, sender, botId);
+            if (res.ok()) {
+                LOGGER.info("[NaturalChat] teleported {} -> {}", senderName, botId);
+                return true;
+            }
+            companion.sayInChat("couldn't locate me for teleport.");
+            return false;
+        }
+        boolean isOwner = manager.canPlayerControlInvite(botId, senderName, server.isDedicatedServer(), false);
+        var result = manager.executeAction(server, botId, parsed.action(), parsed.arg(), isOwner);
+        if (result.handled() && result.ok()) {
+            LOGGER.info("[NaturalChat] {} -> {} {}", botId, parsed.action(), parsed.arg());
+            return true;
+        }
+        LOGGER.info("[NaturalChat] {} -> {} {} failed ({})", botId, parsed.action(), parsed.arg(), result.message());
+        emitFailureFeedback(companion, parsed.action(), parsed.arg(), result.message());
+        return false;
+    }
+
+    private static Optional<Boolean> tryExecuteCrosshairAction(
+            MinecraftServer server,
+            CompanionManager manager,
+            ServerPlayer sender,
+            String senderName,
+            String botId,
+            CompanionEntity companion,
+            String lower
+    ) {
+        if (lower.matches(".*\\b(?:kill|attack|fight|shoot|hit)\\s+(?:that|this|them)\\b.*")) {
+            var targetEnt = LookTargetResolver.raycastEntity(sender, 24.0);
+            if (targetEnt.isPresent() && targetEnt.get() instanceof Monster monster) {
+                String filter = BuiltInRegistries.ENTITY_TYPE.getKey(monster.getType()).getPath();
+                companion.setAttackTargetFilter(filter);
+                companion.setMode(com.twilight.bots.companion.CompanionMode.ATTACK);
+                companion.notifyStatusChanged();
+                return Optional.of(true);
+            }
+        }
+
+        var lookBlock = LookTargetResolver.raycastBlock(sender, 32.0);
+        if (lookBlock.isEmpty() || !(sender.level() instanceof ServerLevel level)) {
+            return Optional.empty();
+        }
+        BlockPos hitPos = lookBlock.get();
+
+        if (lower.matches(".*\\b(?:mine|break|chop|cut|dig)\\s+(?:that|this)(?:\\s+block|\\s+tree|\\s+ore)?\\b.*")) {
+            String blockPath = BuiltInRegistries.BLOCK.getKey(level.getBlockState(hitPos).getBlock()).getPath();
+            boolean isLog = CompanionGatherGoal.isLogQuery(blockPath);
+            companion.clearPendingFollowUps();
+            companion.startGatherTask(blockPath, isLog ? 24 : 1, isLog,
+                    GatherHint.IN_FRONT_OF_PLAYER, Vec3.atCenterOf(hitPos));
+            companion.notifyStatusChanged();
+            return Optional.of(true);
+        }
+
+        if (lower.matches(".*\\b(?:go\\s+(?:over\\s+)?there|walk\\s+there|move\\s+there|stand\\s+there|guard\\s+(?:that\\s+spot|there))\\b.*")) {
+            BlockPos dest = hitPos.above();
+            companion.startGotoTask(dest, "crosshair");
+            companion.notifyStatusChanged();
+            return Optional.of(true);
+        }
+
+        if (lower.matches(".*\\b(?:open|check|view|look\\s+in)\\s+(?:that|this)\\s+chest\\b.*")) {
+            boolean isOwner = manager.canPlayerControlInvite(botId, senderName, server.isDedicatedServer(), false);
+            var res = manager.executeAction(server, botId, "view_chest",
+                    "@" + hitPos.getX() + "," + hitPos.getY() + "," + hitPos.getZ(), isOwner);
+            return Optional.of(res.ok());
+        }
+
+        Matcher buildLook = BUILD_PATTERN.matcher(lower);
+        if (buildLook.find() && lower.matches(".*\\b(?:here|there|that\\s+spot)\\b.*")) {
+            String shape = buildLook.group(1);
+            String dir = buildLook.group(2);
+            String num = buildLook.group(3);
+            CompanionBuildGoal.BuildBlueprint bp = switch (shape) {
+                case "bridge" -> CompanionBuildGoal.BuildBlueprint.BRIDGE;
+                case "wall" -> CompanionBuildGoal.BuildBlueprint.WALL;
+                case "staircase", "stairs" -> "up".equals(dir)
+                        ? CompanionBuildGoal.BuildBlueprint.STAIRCASE_UP
+                        : CompanionBuildGoal.BuildBlueprint.STAIRCASE_DOWN;
+                default -> CompanionBuildGoal.BuildBlueprint.SHELTER;
+            };
+            int len = num != null ? Math.max(3, Math.min(20, Integer.parseInt(num))) : 8;
+            companion.clearPendingFollowUps();
+            companion.startBuildTask(new CompanionBuildGoal.BuildTask(
+                    bp, hitPos.above(), sender.getDirection(), len
+            ));
+            companion.notifyStatusChanged();
+            return Optional.of(true);
+        }
+        return Optional.empty();
     }
 
     public static Optional<ParsedChatAction> parse(String rawMessage, String senderName) {
@@ -486,7 +660,53 @@ public final class NaturalChatCommandParser {
             return Optional.of(ParsedChatAction.simple("dig", "tunnel " + len));
         }
 
-        // 0e. Farming / harvesting crops ("harvest crops", "farm wheat")
+        // 0e. Farming, building, ranching, fishing, sorting, boats, emotes
+        Matcher buildMatcher = BUILD_PATTERN.matcher(lower);
+        if (buildMatcher.find()) {
+            String shape = buildMatcher.group(1);
+            String dir = buildMatcher.group(2);
+            String len = buildMatcher.group(3);
+            if ("shelter".equals(shape) || "hut".equals(shape) || "house".equals(shape) || "cabin".equals(shape)) {
+                return Optional.of(ParsedChatAction.simple("build", "shelter"));
+            }
+            if ("bridge".equals(shape)) {
+                return Optional.of(ParsedChatAction.simple("build", ("bridge " + (len != null ? len : "")).trim()));
+            }
+            if ("wall".equals(shape)) {
+                return Optional.of(ParsedChatAction.simple("build", "wall"));
+            }
+            String dirWord = "up".equals(dir) ? "up" : "down";
+            return Optional.of(ParsedChatAction.simple("build", ("staircase " + dirWord + " " + (len != null ? len : "")).trim()));
+        }
+        if (lower.matches(".*\\bsort\\s+(?:your\\s+|the\\s+|all\\s+)?(?:chests?|backpack|items|inventory|loot)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("sort", ""));
+        }
+        if (lower.matches(".*\\bshear(?:\\s+(?:the|all)\\s+sheep)?\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("shear", ""));
+        }
+        Matcher breedMatcher = BREED_PATTERN.matcher(lower);
+        if (breedMatcher.find()) {
+            String animal = breedMatcher.group(1);
+            return Optional.of(ParsedChatAction.simple("breed", animal == null ? "all" : animal.trim()));
+        }
+        Matcher fishMatcher = FISH_PATTERN.matcher(lower);
+        if (fishMatcher.find()) {
+            String catches = fishMatcher.group(1);
+            return Optional.of(ParsedChatAction.simple("fish", catches != null ? catches : "5"));
+        }
+        if (lower.matches(".*\\b(?:get\\s+out|leave\\s+the\\s+boat|exit\\s+boat|dismount)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("dismount", ""));
+        }
+        if (lower.matches(".*\\b(?:get\\s+in|hop\\s+in|board)\\s+(?:the\\s+|my\\s+)?boat\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("boat", ""));
+        }
+        if (lower.matches(".*\\b(?:wave(?:\\s+at\\s+me)?)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("emote", "wave"));
+        }
+        if (lower.matches(".*\\bnod\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("emote", "nod"));
+        }
+
         Matcher farmMatcher = FARM_PATTERN.matcher(lower);
         if (farmMatcher.find()) {
             String crop = farmMatcher.group(1);

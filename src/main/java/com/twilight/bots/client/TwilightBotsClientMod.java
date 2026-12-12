@@ -30,6 +30,7 @@ public final class TwilightBotsClientMod implements ClientModInitializer {
 
     private KeyMapping openInviteKey;
     private KeyMapping toggleHudKey;
+    private KeyMapping radialMenuKey;
 
     @Override
     public void onInitializeClient() {
@@ -55,6 +56,13 @@ public final class TwilightBotsClientMod implements ClientModInitializer {
                 TWILIGHT_CATEGORY
         ));
 
+        this.radialMenuKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.twilight-bots.radial_menu",
+                InputConstants.Type.KEYBOARD,
+                InputConstants.KEY_G,
+                TWILIGHT_CATEGORY
+        ));
+
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openInviteKey.consumeClick()) {
                 if (client.player != null && client.gui.screen() == null) {
@@ -67,6 +75,11 @@ public final class TwilightBotsClientMod implements ClientModInitializer {
                     client.player.sendOverlayMessage(
                             Component.literal("[Twilight] Party HUD " + (now ? "ON" : "OFF"))
                     );
+                }
+            }
+            while (radialMenuKey.consumeClick()) {
+                if (client.player != null && client.gui.screen() == null) {
+                    client.gui.setScreen(new TwilightRadialMenuScreen(radialMenuKey));
                 }
             }
         });

@@ -8,6 +8,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.util.DefaultRandomPos;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.Comparator;
@@ -50,7 +51,10 @@ public final class CompanionActionGoal extends Goal {
                 && mode != CompanionMode.CHEST
                 && mode != CompanionMode.SMELT
                 && mode != CompanionMode.DIG
-                && mode != CompanionMode.FARM;
+                && mode != CompanionMode.FARM
+                && mode != CompanionMode.BUILD
+                && mode != CompanionMode.RANCH
+                && mode != CompanionMode.FISH;
     }
 
     @Override
@@ -116,6 +120,35 @@ public final class CompanionActionGoal extends Goal {
             activelyFollowing = false;
             companion.getNavigation().stop();
             return;
+        }
+
+        // Ride along in player's boat across rivers/oceans, or hop out when player leaves the boat
+        if (!stopOnArrival && target.getVehicle() instanceof AbstractBoat boat && boat.isAlive()) {
+            if (companion.getVehicle() == boat) {
+                companion.setSprinting(false);
+                companion.getNavigation().stop();
+                companion.getLookControl().setLookAt(target, 20.0F, 20.0F);
+                return;
+            }
+            if (!companion.isPassenger() && boat.getPassengers().size() < 2
+                    && companion.distanceToSqr(boat) <= 144.0) {
+                companion.getLookControl().setLookAt(boat, 30.0F, 30.0F);
+                if (companion.distanceToSqr(boat) <= 12.25) {
+                    if (companion.startRiding(boat)) {
+                        companion.getNavigation().stop();
+                        companion.recordReflex("boarded boat");
+                        return;
+                    }
+                } else if (recalcCooldownTicks <= 0) {
+                    companion.getNavigation().moveTo(boat, SPRINT_SPEED);
+                    recalcCooldownTicks = 8;
+                }
+                return;
+            }
+        } else if (companion.isPassenger()
+                && target.getVehicle() != companion.getVehicle()
+                && companion.distanceToSqr(target) > 16.0) {
+            companion.stopRiding();
         }
 
         companion.getLookControl().setLookAt(target, 30.0F, 30.0F);

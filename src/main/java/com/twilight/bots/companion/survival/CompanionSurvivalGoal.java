@@ -12,9 +12,14 @@ import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.util.DefaultRandomPos;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.monster.illager.Pillager;
+import net.minecraft.world.entity.monster.piglin.Piglin;
+import net.minecraft.world.entity.monster.skeleton.AbstractSkeleton;
+import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.block.BedBlock;
@@ -49,6 +54,7 @@ public final class CompanionSurvivalGoal extends Goal {
     private BlockPos targetBedPos;
     private int attackCooldown = 0;
     private int navCooldown = 0;
+    private int shieldHoldTicks = 0;
 
     public CompanionSurvivalGoal(CompanionEntity companion) {
         this.companion = Objects.requireNonNull(companion, "companion must not be null");
@@ -122,6 +128,10 @@ public final class CompanionSurvivalGoal extends Goal {
         if (companion.isSleeping()) {
             companion.stopSleeping();
         }
+        if (companion.isUsingItem() && companion.getUsedItemHand() == InteractionHand.OFF_HAND) {
+            companion.stopUsingItem();
+        }
+        shieldHoldTicks = 0;
     }
 
     @Override
@@ -176,11 +186,32 @@ public final class CompanionSurvivalGoal extends Goal {
         companion.getLookControl().setLookAt(target, 30.0F, 30.0F);
         double distSq = companion.distanceToSqr(target);
 
+        boolean hasShield = companion.getOffhandItem().is(Items.SHIELD);
+        boolean shouldRaiseShield = hasShield && (
+                (target instanceof Creeper && distSq < 36.0)
+                || ((target instanceof AbstractSkeleton || target instanceof Pillager) && distSq > ATTACK_REACH_SQ)
+                || (attackCooldown > 4 && distSq <= ATTACK_REACH_SQ * 2.0)
+        );
+        if (shouldRaiseShield) {
+            if (!companion.isUsingItem()) {
+                companion.startUsingItem(InteractionHand.OFF_HAND);
+            }
+            shieldHoldTicks = 10;
+        } else if (shieldHoldTicks > 0) {
+            shieldHoldTicks--;
+            if (shieldHoldTicks == 0 && companion.isUsingItem() && companion.getUsedItemHand() == InteractionHand.OFF_HAND) {
+                companion.stopUsingItem();
+            }
+        }
+
         boolean hasRangedAmmo = EquipmentSelector.hasRangedWeaponWithAmmo(companion);
         boolean hasMelee = EquipmentSelector.hasMeleeWeapon(companion);
         boolean useRanged = hasRangedAmmo && (distSq > RANGED_MIN_DIST_SQ || !hasMelee);
 
         if (useRanged) {
+            if (companion.isUsingItem() && companion.getUsedItemHand() == InteractionHand.OFF_HAND) {
+                companion.stopUsingItem();
+            }
             EquipmentSelector.equipBestRangedWeapon(companion);
             boolean canSee = companion.getSensing().hasLineOfSight(target);
             if (distSq <= RANGED_MAX_DIST_SQ && canSee) {
@@ -221,6 +252,9 @@ public final class CompanionSurvivalGoal extends Goal {
         if (distSq <= ATTACK_REACH_SQ) {
             companion.getNavigation().stop();
             if (attackCooldown <= 0) {
+                if (companion.isUsingItem() && companion.getUsedItemHand() == InteractionHand.OFF_HAND) {
+                    companion.stopUsingItem();
+                }
                 companion.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT);
                 companion.doHurtTarget(level, target);
                 companion.recordReflex("fought " + BuiltInRegistries.ENTITY_TYPE.getKey(target.getType()).getPath());
@@ -307,12 +341,22 @@ public final class CompanionSurvivalGoal extends Goal {
                 companion.getBoundingBox().inflate(range, 6.0, range),
                 monster -> monster.isAlive()
                         && matchesMobFilter(monster, filter)
-                        // Never provoke neutral Endermen unless explicitly ordered to attack them!
-                        && (explicitCombat || !isEnderman(monster))
+                        // Never provoke neutral Endermen or peaceful Nether Piglins unless explicitly ordered!
+                        && (explicitCombat || (!isEnderman(monster) && !isPeacefulNetherMob(monster)))
         );
         return monsters.stream()
                 .min(Comparator.comparingDouble(companion::distanceToSqr))
                 .orElse(null);
+    }
+
+    private static boolean isPeacefulNetherMob(Monster monster) {
+        if (monster instanceof ZombifiedPiglin zp) {
+            return zp.getTarget() == null;
+        }
+        if (monster instanceof Piglin piglin) {
+            return piglin.getTarget() == null;
+        }
+        return false;
     }
 
     private boolean isFarBehindTargetPlayer(ServerLevel level, double threshold) {

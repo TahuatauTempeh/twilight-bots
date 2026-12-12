@@ -123,6 +123,8 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 | `player_leave` | Broadcast | `player`, `player_uuid` |
 | `player_death` | Broadcast | `player`, `player_uuid`, `cause`, `x`, `y`, `z` |
 | `nightfall` | Broadcast | `overworld_time`, `is_dark_outside` |
+| `advancement` | Broadcast | `player`, `advancement_id`, `title` |
+| `rare_find` | Broadcast | `player`, `block`, `x`, `y`, `z` |
 | `low_health` | Per-bot | Companion status snapshot (rate-limited to once per 30s) |
 | `bot_joined` | Per-bot | `bot_id`, `display_name`, `world_name`, `host_type` (emitted when owner invites bot) |
 | `bot_left` | Per-bot | `bot_id`, `world_name` (emitted when owner dismisses bot) |
@@ -166,6 +168,14 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 | `dig` (`tunnel`, `clear`) | `"tunnel 6"`, `"down 5"`, or `"clear 5 5"` | Digs a 2-high tunnel, safe downward staircase (3-block lava/drop check), or NxM cleared area |
 | `surface` | `""` or `"32"` | Step-digs safely upward out of caves until seeing open sky (12–48 steps) |
 | `farm` (`harvest`) | `"all"` or `"wheat"` | Harvests nearby mature crops and replants them automatically |
+| `build` (`shelter`, `bridge`, `wall`, `staircase`) | `"shelter"`, `"bridge 10"`, `"wall"`, `"staircase down 8"` | Builds a 5x5 hut (with doorway & torch), straight bridge, wall, or ascending/descending staircase using safe backpack blocks |
+| `breed` | `"cows"` or `"all"` | Feeds nearby adult animals with matching feed in backpack to breed them |
+| `shear` | `""` | Uses `shears` from backpack/mainhand to shear nearby woolly sheep |
+| `fish` | `""` or `"5"` | Walks to nearby water bank with a `fishing_rod` and rolls real vanilla `FISHING` loot tables into backpack |
+| `sort` (`sort_chests`) | `""` | Auto-sorts backpack items into marked/named chests (`ores`, `wood`, `food`, `stone`, `gear`, `misc`) while keeping tools/buckets/1 food stack |
+| `emote` (`wave`, `nod`, `crouch`) | `"wave"`, `"nod"`, `"crouch"` | Plays friendly visual emotes (plus automatic crouch-spam greeting when players crouch-spam nearby) |
+| `boat` / `dismount` | `""` | Hops into a nearby player boat seat (auto-triggered while following a boater) or dismounts cleanly |
+| `goto_look` *(in-game `/twilight`)* | `""` | Resolves player crosshair block and commands bot (`or all`) to `goto` that spot |
 | `remember` (`mark`) | `"base"` or `"mine"` | Saves current coordinates as a persistent named location (up to 16 per world) |
 | `goto` | `"base"` or `"100 64 -20"` | Navigates back to a remembered place or explicit coordinates |
 | `behavior` (`mode_flag`) | `"self_defense off"`, `"cowardice on"`, `"auto_progress on"` | Toggles 0-token reflexes (`self_defense`, `cowardice`, `auto_torch`, `auto_pickup`, `auto_sleep`, `auto_hunt`, `auto_progress`) |

@@ -45,4 +45,17 @@ class SurvivalLogicTest {
         assertEquals(0, task.decrement().decrement().remainingCount());
         assertEquals(0, task.decrement().decrement().decrement().remainingCount());
     }
+
+    @Test
+    void categorizesChestSortItemsAccurately() {
+        assertEquals("ores", CompanionChestGoal.categorizeItemId("raw_iron", false));
+        assertEquals("ores", CompanionChestGoal.categorizeItemId("diamond", false));
+        assertEquals("wood", CompanionChestGoal.categorizeItemId("oak_log", false));
+        assertEquals("wood", CompanionChestGoal.categorizeItemId("spruce_planks", false));
+        assertEquals("food", CompanionChestGoal.categorizeItemId("cooked_beef", true));
+        assertEquals("misc", CompanionChestGoal.categorizeItemId("rotten_flesh", true));
+        assertEquals("stone", CompanionChestGoal.categorizeItemId("cobblestone", false));
+        assertEquals("gear", CompanionChestGoal.categorizeItemId("iron_pickaxe", false));
+        assertEquals("misc", CompanionChestGoal.categorizeItemId("ender_pearl", false));
+    }
 }
