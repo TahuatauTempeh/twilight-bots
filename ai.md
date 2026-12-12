@@ -75,10 +75,17 @@ Keep responsibilities separated into small, single-purpose OOP classes:
   - **CRITICAL:** Never reference any `com.twilight.bots.client.*` or `net.minecraft.client.*` class from common/server packages, or Dedicated Servers will crash on startup.
 - **`com.twilight.bots.game`**
   - `MinecraftEventBridge` (chat, join/leave, death, nightfall, `ADVANCEMENT`, `RARE_FIND`), `LookTargetResolver` (crosshair block & entity raycasting), `ServerStatusSnapshot`, `CommandRouter`, `NaturalChatCommandParser` (0ms in-game normal chat parser including crosshair targeting, squad group words & split multi-bot sentences, `build`, `breed`, `shear`, `fish`, `sort`, `boat`, `emote`, `setchest`, `progress`, and `tp_player`), `TwilightCommands` (`/twilight invite|dismiss|tp|list|world|action [<bot>|all]`).
-- **`docs/`**
-  - `BRIDGE_PROTOCOL.md` — full HTTP & Supabase JSON protocol and action catalog.
-  - `twilight-bots.example.json` — safe template config (never put real keys here).
-  - `supabase-schema.sql` — PostgreSQL schema & minimal `anon` grants for `mc_events`, `mc_commands`, `mc_worlds`.
+- **`docs/` & Root Documentation**
+  - `README.md` — concise project overview, play/dev requirements, quick build command, and links to all documentation.
+  - `docs/ARCHITECTURE.md` — end-to-end Mermaid project flow diagram, Dual Bridge design, 0-token Java survival vs. external LLM split, persistence, and server/client isolation.
+  - `docs/GETTING_STARTED.md` — installation, `twilight-bots.json` & custom skin setup, `G`/`K`/`H` UI controls, and chat/slash commands.
+  - `docs/CONTRIBUTING.md` — local Java 25 build setup, branch naming, strict `v0.x.y` versioning, PR checklist, and CI rules.
+  - `docs/BRIDGE_PROTOCOL.md` — full HTTP & Supabase JSON protocol and action catalog.
+  - `docs/twilight-bots.example.json` — safe template config (never put real keys here).
+  - `docs/supabase-schema.sql` — PostgreSQL schema & minimal `anon` grants for `mc_events`, `mc_commands`, `mc_worlds`.
+  - `SECURITY.md` — supported versions (`0.9.x`, `0.8.x`), private vulnerability reporting, and deployment/security rules.
+  - `LICENSE.md` — standard MIT License.
+  - `.github/pull_request_template.md` & `.github/workflows/ci.yml` — mandatory `what changes:` / `- [x]` `tests:` PR template and Java 25 Gradle CI workflow.
 
 ---
 
@@ -149,5 +156,5 @@ When adding a new in-game action, touch each layer cleanly:
 3. **`CompanionEntity`** — register the goal in `registerGoals()`, add task state + cleanup inside `setMode(...)`, and update `isBusyWithTask()` if applicable.
 4. **`CompanionManager.executeAction(...)`** — wire the wire action name (and any helpful aliases) returning a structured `ActionResult`.
 5. **`NaturalChatCommandParser`** — add natural-language chat trigger(s) if players should be able to ask for it in normal chat (make sure it doesn't hijack unrelated phrases like `go to sleep` or `craft a chest`!).
-6. **`docs/BRIDGE_PROTOCOL.md`** — document the new action name, arguments, and behavior so all external bots (Tahucchi, Waguri, Madoka, etc.) can use it.
+6. **`docs/BRIDGE_PROTOCOL.md` & User Docs** — document the new action name, arguments, and behavior in `docs/BRIDGE_PROTOCOL.md`, and update `docs/GETTING_STARTED.md` / `docs/ARCHITECTURE.md` (and `ai.md`) when adding major user-facing features or architectural flows. Keep `README.md` concise as a landing page.
 7. **Unit Tests (`src/test/java/...`)** — add JUnit 5 tests covering parsing, edge cases, and pure logic, then run `./gradlew clean test build`.

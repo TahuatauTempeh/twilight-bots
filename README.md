@@ -1,51 +1,38 @@
 # Twilight Bots (`twilight-bots`)
 
-A multi-bot AI companion bridge mod for **Minecraft Java Edition (Fabric)** that lets external AI bots (such as **Tahucchi**, **Waguri**, and **Madoka**) join, roam, survive, and chat inside modded Minecraft worlds without needing Mineflayer.
-
-## Features
-
-- **One `.jar` Everywhere:** Works in **Singleplayer**, **Open-to-LAN**, and **Dedicated / Self-Hosted Servers** using Fabric's unified `MinecraftServer` lifecycle.
-- **Multi-Bot Friendly:** Configurable bot profiles (`bot_id`, display name, custom skin, auth token) with a shared, language-agnostic JSON bridge protocol.
-- **Dual Bridge Transports:** Supports running either or both transports at the same time:
-  - **Supabase Relay** — outbound HTTPS with no port-forwarding (ideal for lightweight cloud hosts like Wispbyte).
-  - **Local HTTP Bridge** — direct `localhost` / LAN bridge (ideal for locally hosted LLM bots).
-- **World-Switching Awareness:** Each world gets a persistent `world_id` so bots keep their global skills and memories across worlds while understanding when you switch worlds or open Singleplayer to LAN.
-- **Drop-In Custom Skins:** Place any 64x64 PNG at `config/twilight-bots/skins/<bot_id>.png` — no resource pack needed.
-- **0-Token Java Survival Instincts:** Pathfinding, auto-eating (vanilla + modded foods), armor/weapon equipping, lava/fire avoidance, self-defense/fleeing, sleeping at night, and block gathering run natively in Java so LLMs are only called for chat and high-level decisions.
-- **Mod-Friendly:** Designed to run cleanly alongside optimization and lightweight gameplay mods (Sodium, Lithium, FerriteCore, Farmer's Delight, etc.).
+A native **Minecraft Java Edition `26.3` (Fabric)** multi-bot AI companion mod that lets external AI bots (such as **Tahucchi**, **Waguri**, and **Madoka**) join, see, survive, build, craft, fight, and chat inside Minecraft without Mineflayer.
 
 ## Requirements
 
+### Playing / Installing
 - **Minecraft:** `26.3`
 - **Fabric Loader:** `0.20.1+`
 - **Fabric API:** `0.169.0+26.3`
 - **Java:** `25+`
 
-## Building from Source
+### Developing / Contributing
+- **Java Development Kit:** JDK `25` *(Eclipse Temurin 25 recommended on macOS Apple Silicon)*
+- **Gradle:** Wrapper included (`./gradlew` — Gradle `9.9.3`, Fabric Loom `1.19.7`)
+- **Required PR Check:** Follow the [Contributing Guide](docs/CONTRIBUTING.md) and `.github/pull_request_template.md` (`what changes:` + checked `- [x]` `tests:`)
+
+## Quick Build
 
 ```bash
-./gradlew build
+./gradlew clean test build --no-daemon
 ```
 
-The compiled mod `.jar` is output to `build/libs/twilight-bots-<version>.jar`.
+Output JAR: `build/libs/twilight-bots-<version>.jar`
 
-## Documentation & Setup Templates
+## Documentation & Links
 
-- [Bridge JSON Protocol Guide](docs/BRIDGE_PROTOCOL.md) — connecting Tahucchi, Waguri, Madoka, or any external bot
-- [Example Config](docs/twilight-bots.example.json) — template for `config/twilight-bots.json`
-- [Supabase SQL Schema](docs/supabase-schema.sql) — `mc_events` and `mc_commands` tables for Wispbyte / cloud relay
-
-## Roadmap
-
-- [x] **Stage 0:** Architecture, version alignment (`MC 26.3` / `Fabric 0.20.1` / `Java 25`), and dual-bridge design
-- [x] **Stage 1:** Config system, world-context manager, and Dual Bridge (Supabase + Local HTTP) for chat & world events
-- [x] **Stage 2:** In-world AI companions (player model + drop-in custom skins, `roam`, `follow`, `stay`, `sit`, `look_at`, backpack inventory, `/twilight` command)
-- [x] **Stage 3:** Autonomous 0-token Java survival instincts (auto-eat, equip gear, fight/guard/flee, hazard avoidance, sleep, gather/mine, death recovery) + documented JSON protocol
-
-## Security Note
-
-Never hardcode or commit API keys, Supabase credentials, or bot tokens. Local configuration files (`.env`, `config/twilight-bots.json`, `twilight-bots.local.json`) are excluded by `.gitignore`. See [SECURITY.md](SECURITY.md) for reporting and deployment guidance.
-
-## License
-
-MIT
+| Document | Description |
+| --- | --- |
+| [Architecture & Project Flow](docs/ARCHITECTURE.md) | End-to-end flow diagram, Dual Bridge design, 0-token Java survival vs. LLM split, and server/client boundaries |
+| [Getting Started & Controls](docs/GETTING_STARTED.md) | Installation, config setup, custom skins, Radial Wheel (`G`), Dashboard (`K`), HUD (`H`), and chat commands |
+| [Bridge JSON Protocol](docs/BRIDGE_PROTOCOL.md) | HTTP & Supabase `mc_events` / `mc_commands` wire format and full action catalog |
+| [Contributing Guide](docs/CONTRIBUTING.md) | Branch naming, strict `v0.x.y` versioning, PR checklist rules, and CI workflows |
+| [AI Agent Guide](ai.md) | Package map, Minecraft `26.3` API gotchas, and codebase invariants for collaborators & AI agents |
+| [Example Config](docs/twilight-bots.example.json) | Safe starter template for `config/twilight-bots.json` |
+| [Supabase SQL Schema](docs/supabase-schema.sql) | Tables and minimal `anon` grants for cloud bots |
+| [Security Policy](SECURITY.md) | Supported versions, private vulnerability reporting, and deployment security rules |
+| [License](LICENSE.md) | MIT License |
