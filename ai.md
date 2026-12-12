@@ -115,6 +115,12 @@ Minecraft `26.3` renamed or moved several vanilla & Fabric APIs compared to `1.2
 - Use clear Conventional Commits (`feat: ...`, `fix: ...`, `docs: ...`, `refactor: ...`, `test: ...`, `chore: ...`).
 - Make incremental local commits during multi-step work, and **push once `./gradlew clean test build` passes cleanly** with all JUnit tests green.
 
+### Pull Request Template & CI Checks (Mandatory)
+- Every PR must follow `.github/pull_request_template.md`:
+  - `what changes:` — list real changes (cannot be empty).
+  - `tests:` — check **all** `- [x]` verification boxes (unchecked `- [ ]` boxes fail CI!).
+- `.github/workflows/ci.yml` automatically runs **`PR Template Check`** and **`Build & Test (Java 25)`** (`./gradlew clean test build --no-daemon`) on every Pull Request.
+
 ### Strict `v0.x.y` Versioning Rule (`gradle.properties`)
 - **NEVER bump to `v1.0.0`** unless the repository owner explicitly approves a 1.0 release (after `0.9.x`, continue to `0.10.0`, `0.11.0`, etc.).
 - **Bug fixes / patches:** bump the patch digit (`v0.x.(y+1)`, e.g. `0.7.0` → `0.7.1`).
@@ -131,7 +137,7 @@ Minecraft `26.3` renamed or moved several vanilla & Fabric APIs compared to `1.2
 4. **Owner-only invite lock:** Never bypass server-side `inviteOnly` / `owner` checks in `CompanionManager` or `TwilightCommands`.
 5. **Zero player friendly-fire:** Companions must **never** attack or retaliate against `Player` or other `CompanionEntity` instances (`CompanionEntity.setLastHurtByMob` + `CompanionSurvivalGoal`).
 6. **Chill default roaming:** Newly invited companions default to `ROAM`—do not add unprompted tree chopping, terrain destruction, or unsolicited crafting when the player hasn't asked.
-7. **Tool safety while working:** Never let backpack-change listeners yank away a companion's active pickaxe/axe/shovel for a sword during `MINE`, `DIG`, or `FARM` modes.
+7. **Tool safety while working:** Never let backpack-change listeners yank away a companion's active pickaxe/axe/shovel/shears/fishing rod/building blocks for a sword during `MINE`, `DIG`, `FARM`, `BUILD`, `RANCH`, or `FISH` modes.
 
 ---
 
