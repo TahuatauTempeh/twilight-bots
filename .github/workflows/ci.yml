@@ -1,0 +1,77 @@
+name: Twilight Bots CI
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+  push:
+    branches: [main]
+
+jobs:
+  pr-template-check:
+    name: PR Template Check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify mandatory PR template & checked test boxes
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          body = (os.environ.get("PR_BODY") or "").replace("\r\n", "\n")
+          changes_match = re.search(
+              r"(?im)^what\s+changes:\s*\n(.*?)(?=^tests?:|\Z)",
+              body,
+              re.DOTALL,
+          )
+          tests_match = re.search(r"(?im)^tests?:\s*\n(.*)\Z", body, re.DOTALL)
+
+          errors = []
+          if not changes_match:
+              errors.append("Missing `what changes:` heading in PR description.")
+          else:
+              meaningful = re.sub(r"[\s\-*`]+", "", changes_match.group(1))
+              if len(meaningful) < 4:
+                  errors.append("Please describe your changes under `what changes:`.")
+
+          if not tests_match:
+              errors.append("Missing `tests:` heading in PR description.")
+          else:
+              tests_section = tests_match.group(1)
+              unchecked = re.findall(r"(?m)^\s*[-*]\s*\[\s\]\s+(.+)$", tests_section)
+              checked = re.findall(r"(?m)^\s*[-*]\s*\[[xX]\]\s+(.+)$", tests_section)
+              if unchecked:
+                  errors.append(
+                      f"All test checklist items must be checked before merge ({len(unchecked)} unchecked)."
+                  )
+              if not checked:
+                  errors.append("Check at least one `- [x]` verification box under `tests:`.")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}")
+              sys.exit(1)
+
+          print("PR template and mandatory test checklist verified.")
+          PY
+
+  build-and-test:
+    name: Build & Test (Java 25)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Eclipse Temurin Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests and build mod JAR
+        run: |
+          chmod +x gradlew
+          ./gradlew clean test build --no-daemon
