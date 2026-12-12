@@ -2,11 +2,14 @@ package com.twilight.bots.companion;
 
 import com.twilight.bots.companion.survival.AutonomousRoutineGoal;
 import com.twilight.bots.companion.survival.BasicCrafter;
+import com.twilight.bots.companion.survival.CompanionBuildGoal;
 import com.twilight.bots.companion.survival.CompanionChestGoal;
 import com.twilight.bots.companion.survival.CompanionDigGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.CompanionProgressPlanner;
+import com.twilight.bots.companion.survival.CompanionRanchGoal;
 import com.twilight.bots.companion.survival.CompanionSmeltGoal;
+import com.twilight.bots.companion.survival.EquipmentSelector;
 import com.twilight.bots.companion.survival.LiveRecipeResolver;
 import com.twilight.bots.companion.survival.MovementAssist;
 import com.twilight.bots.companion.survival.WorldScanner;
@@ -14,11 +17,15 @@ import com.twilight.bots.config.BotProfile;
 import com.twilight.bots.config.TwilightConfig;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -238,11 +245,113 @@ public final class CompanionManager {
             }
         }
         CompanionProgressPlanner.tickAll(server, this, getActiveCompanions().values());
+        tickCrossDimensionFollow(server);
         periodicSaveTicks++;
         if (periodicSaveTicks >= 15) {
             periodicSaveTicks = 0;
             saveAllActive(server, true);
         }
+    }
+
+    private void tickCrossDimensionFollow(MinecraftServer server) {
+        for (Map.Entry<String, CompanionEntity> entry : new ArrayList<>(getActiveCompanions().entrySet())) {
+            String botId = entry.getKey();
+            CompanionEntity companion = entry.getValue();
+            CompanionMode mode = companion.getMode();
+            if (mode != CompanionMode.FOLLOW && mode != CompanionMode.GUARD && mode != CompanionMode.COME) {
+                continue;
+            }
+            String preferred = companion.getTargetPlayerName();
+            ServerPlayer target = (preferred != null && !preferred.isBlank())
+                    ? findPlayerByName(server, preferred)
+                    : findPreferredPlayer(server, companion.getOwnerName());
+            if (target == null || target.isSpectator() || !target.isAlive()) {
+                continue;
+            }
+            if (!(target.level() instanceof ServerLevel targetLevel) || targetLevel == companion.level()) {
+                continue;
+            }
+            transferCompanionToLevel(server, botId, companion, targetLevel, target.blockPosition());
+        }
+    }
+
+    private void transferCompanionToLevel(
+            MinecraftServer server,
+            String botId,
+            CompanionEntity oldCompanion,
+            ServerLevel targetLevel,
+            BlockPos anchorPos
+    ) {
+        if (server == null || oldCompanion == null || targetLevel == null || oldCompanion.isRemoved()) {
+            return;
+        }
+        CompoundTag snapshot = oldCompanion.exportSnapshotTag(server.registryAccess());
+        CompanionMode savedMode = oldCompanion.getMode();
+        String savedTargetPlayer = oldCompanion.getTargetPlayerName();
+        String savedOwner = oldCompanion.getOwnerName();
+        String savedLastResult = oldCompanion.getLastActionResult();
+        BlockPos savedDeathPos = oldCompanion.getLastDeathPos();
+        Component customName = oldCompanion.getCustomName();
+
+        BlockPos safePos = findSafePortalArrivalPos(targetLevel, anchorPos);
+        CompanionEntity next = CompanionRegistry.COMPANION.create(targetLevel, EntitySpawnReason.COMMAND);
+        if (next == null) {
+            return;
+        }
+        next.setPos(safePos.getX() + 0.5, safePos.getY(), safePos.getZ() + 0.5);
+        next.importSnapshotTag(snapshot, server.registryAccess(), true);
+        next.configureIdentity(botId, customName != null ? customName.getString() : botId, savedOwner);
+        next.setTargetPlayerName(savedTargetPlayer);
+        next.setMode(savedMode);
+        if (savedDeathPos != null) {
+            next.setLastDeathPos(savedDeathPos);
+        }
+        if (savedLastResult != null && !savedLastResult.isBlank()) {
+            next.recordActionResult(savedLastResult);
+        }
+
+        if (oldCompanion.isPassenger()) {
+            oldCompanion.stopRiding();
+        }
+        oldCompanion.remove(Entity.RemovalReason.DISCARDED);
+        attachEntity(botId, next);
+        if (!targetLevel.addFreshEntity(next)) {
+            activeCompanions.remove(botId);
+            return;
+        }
+        EquipmentSelector.ensureGoldArmorInNether(next);
+        next.playSound(SoundEvents.PORTAL_TRAVEL, 0.7F, 1.0F);
+        next.recordReflex("crossed portal");
+        CompanionPlayerStateStore.saveCompanion(server, next, true);
+    }
+
+    private static BlockPos findSafePortalArrivalPos(ServerLevel level, BlockPos anchor) {
+        for (int r = 1; r <= 3; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    for (int dy = -1; dy <= 2; dy++) {
+                        BlockPos pos = anchor.offset(dx, dy, dz);
+                        if (level.getBlockState(pos).canBeReplaced()
+                                && level.getBlockState(pos.above()).canBeReplaced()
+                                && level.getFluidState(pos).isEmpty()
+                                && !level.getBlockState(pos.below()).getCollisionShape(level, pos.below()).isEmpty()
+                                && level.getFluidState(pos.below()).isEmpty()) {
+                            return pos;
+                        }
+                    }
+                }
+            }
+        }
+        return anchor;
+    }
+
+    private static ServerPlayer findPlayerByName(MinecraftServer server, String playerName) {
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (player.getName().getString().equalsIgnoreCase(playerName)) {
+                return player;
+            }
+        }
+        return null;
     }
 
     /**
@@ -445,6 +554,9 @@ public final class CompanionManager {
         }
 
         CompanionPlayerStateStore.saveCompanion(server, companion, true);
+        if (!isPostDeathRespawn && !restoredSavedState) {
+            companion.triggerEmote("wave");
+        }
         LOGGER.info("Spawned companion '{}' ({}) at ({}, {}, {}) restored={}",
                 botId, profile.getDisplayName(),
                 Math.round(spawnPos.x), Math.round(spawnPos.y), Math.round(spawnPos.z),
@@ -1076,6 +1188,113 @@ public final class CompanionManager {
                         "bot_id", botId,
                         "crop", crop
                 ));
+            });
+            case "build", "shelter", "bridge", "staircase", "stairs", "wall" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                String lowerArg = (arg == null ? "" : arg.trim().toLowerCase());
+                String combined = ("build".equals(action) ? lowerArg : (action + " " + lowerArg)).trim();
+                CompanionBuildGoal.BuildBlueprint blueprint;
+                if (combined.contains("bridge")) {
+                    blueprint = CompanionBuildGoal.BuildBlueprint.BRIDGE;
+                } else if (combined.contains("wall")) {
+                    blueprint = CompanionBuildGoal.BuildBlueprint.WALL;
+                } else if (combined.contains("stair") && combined.contains("up")) {
+                    blueprint = CompanionBuildGoal.BuildBlueprint.STAIRCASE_UP;
+                } else if (combined.contains("stair")) {
+                    blueprint = CompanionBuildGoal.BuildBlueprint.STAIRCASE_DOWN;
+                } else {
+                    blueprint = CompanionBuildGoal.BuildBlueprint.SHELTER;
+                }
+                int length = 8;
+                for (String tok : combined.split("\\s+")) {
+                    if (isInteger(tok)) {
+                        length = Math.max(3, Math.min(20, Integer.parseInt(tok)));
+                        break;
+                    }
+                }
+                ServerPlayer owner = findPreferredPlayer(server, companion.getOwnerName());
+                BlockPos origin = companion.blockPosition();
+                Direction facing = owner != null ? owner.getDirection() : companion.getDirection();
+                if (blueprint == CompanionBuildGoal.BuildBlueprint.BRIDGE && owner != null && owner.level() == companion.level()) {
+                    origin = owner.blockPosition();
+                }
+                companion.clearPendingFollowUps();
+                companion.startBuildTask(new CompanionBuildGoal.BuildTask(blueprint, origin, facing, length));
+                companion.notifyStatusChanged();
+                return ActionResult.success("building", Map.of(
+                        "bot_id", botId,
+                        "blueprint", blueprint.name().toLowerCase(),
+                        "length", length
+                ));
+            });
+            case "breed" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                String filter = (arg == null || arg.isBlank()) ? "all" : arg.trim().toLowerCase();
+                companion.clearPendingFollowUps();
+                companion.startRanchTask(CompanionRanchGoal.Operation.BREED, filter, 12);
+                companion.notifyStatusChanged();
+                return ActionResult.success("breeding", Map.of("bot_id", botId, "animal", filter));
+            });
+            case "shear" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                companion.clearPendingFollowUps();
+                companion.startRanchTask(CompanionRanchGoal.Operation.SHEAR, "sheep", 12);
+                companion.notifyStatusChanged();
+                return ActionResult.success("shearing", Map.of("bot_id", botId));
+            });
+            case "fish" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                int catches = isInteger(arg) ? Math.max(1, Math.min(20, Integer.parseInt(arg.trim()))) : 5;
+                companion.clearPendingFollowUps();
+                companion.startFishTask(catches);
+                companion.notifyStatusChanged();
+                return ActionResult.success("fishing", Map.of("bot_id", botId, "catches", catches));
+            });
+            case "sort", "sort_chests" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                if (!(companion.level() instanceof ServerLevel)) {
+                    return ActionResult.failure("no_server_level");
+                }
+                List<CompanionEntity.QueuedStep> sortSteps = new ArrayList<>();
+                for (String cat : List.of("ores", "wood", "food", "stone", "gear", "misc", "base", "storage")) {
+                    if (companion.recallPlace(cat).isPresent() || companion.recallPlace(cat + "_chest").isPresent()) {
+                        sortSteps.add(new CompanionEntity.QueuedStep("sort_single", cat));
+                    }
+                }
+                if (sortSteps.isEmpty()) {
+                    companion.sayInChat("mark chests first (stand near a chest and say 'mark this chest as ores/wood/food').");
+                    return ActionResult.failure("no_labeled_chests");
+                }
+                CompanionEntity.QueuedStep first = sortSteps.removeFirst();
+                companion.enqueueSteps(sortSteps);
+                return executeAction(server, botId, first.action(), first.arg(), ownerAuthorized);
+            });
+            case "sort_single" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                String cat = CompanionEntity.normalizePlaceName(arg.isBlank() ? "misc" : arg);
+                companion.startChestTask(CompanionChestGoal.Operation.SORT, cat, 64, cat, null);
+                return ActionResult.success("sorting_chest", Map.of("bot_id", botId, "category", cat));
+            });
+            case "emote", "wave", "nod", "crouch" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                String type = "emote".equals(action) ? (arg.isBlank() ? "wave" : arg) : action;
+                companion.triggerEmote(type);
+                return ActionResult.success("emote_" + type.toLowerCase(), Map.of("bot_id", botId, "emote", type));
+            });
+            case "boat" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                if (!(companion.level() instanceof ServerLevel level)) {
+                    return ActionResult.failure("no_server_level");
+                }
+                AbstractBoat boat = level.getEntitiesOfClass(
+                        AbstractBoat.class,
+                        companion.getBoundingBox().inflate(10.0),
+                        b -> b.isAlive() && b.getPassengers().size() < 2
+                ).stream().findFirst().orElse(null);
+                if (boat == null || !companion.startRiding(boat)) {
+                    companion.sayInChat("no boat nearby to hop into.");
+                    return ActionResult.failure("no_boat_nearby");
+                }
+                companion.recordReflex("boarded boat");
+                return ActionResult.success("boarded_boat", Map.of("bot_id", botId));
+            });
+            case "dismount" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                if (companion.isPassenger()) {
+                    companion.stopRiding();
+                }
+                return ActionResult.success("dismounted", Map.of("bot_id", botId));
             });
             case "recover" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 BlockPos deathPos = companion.getLastDeathPos();

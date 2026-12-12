@@ -92,7 +92,7 @@ public final class TwilightCommands {
                         .then(Commands.literal("action")
                                 .then(Commands.argument("bot_id", StringArgumentType.word())
                                         .then(Commands.argument("action", StringArgumentType.word())
-                                                .executes(ctx -> executeInlineAction(
+                                                .executes(ctx -> executeInlineActionWithAll(
                                                         ctx.getSource(),
                                                         companionManager,
                                                         StringArgumentType.getString(ctx, "bot_id"),
@@ -100,7 +100,7 @@ public final class TwilightCommands {
                                                         ""
                                                 ))
                                                 .then(Commands.argument("arg", StringArgumentType.greedyString())
-                                                        .executes(ctx -> executeInlineAction(
+                                                        .executes(ctx -> executeInlineActionWithAll(
                                                                 ctx.getSource(),
                                                                 companionManager,
                                                                 StringArgumentType.getString(ctx, "bot_id"),
@@ -192,5 +192,53 @@ public final class TwilightCommands {
                 () -> Component.literal("[Twilight] " + botId + " -> " + action + ": " + result.message()),
                 false);
         return result.ok() ? 1 : 0;
+    }
+
+    private static int executeInlineActionWithAll(
+            CommandSourceStack source,
+            CompanionManager companionManager,
+            String rawBotId,
+            String rawAction,
+            String rawArg
+    ) {
+        String action = rawAction == null ? "" : rawAction.trim().toLowerCase();
+        String effectiveArg = rawArg == null ? "" : rawArg;
+        if ("goto_look".equals(action)) {
+            ServerPlayer player = source.getPlayer();
+            if (player == null) {
+                source.sendFailure(Component.literal("[Twilight] Only a player can use crosshair targeting."));
+                return 0;
+            }
+            var lookPos = LookTargetResolver.raycastBlock(player, 32.0);
+            if (lookPos.isEmpty()) {
+                source.sendFailure(Component.literal("[Twilight] Not looking at any block within range."));
+                return 0;
+            }
+            var p = lookPos.get().above();
+            action = "goto";
+            effectiveArg = p.getX() + " " + p.getY() + " " + p.getZ();
+        }
+        if ("all".equalsIgnoreCase(rawBotId) || "everyone".equalsIgnoreCase(rawBotId)) {
+            Map<String, CompanionEntity> active = companionManager.getActiveCompanions();
+            if (active.isEmpty()) {
+                source.sendFailure(Component.literal("[Twilight] No active bots invited right now."));
+                return 0;
+            }
+            int succeeded = 0;
+            for (String targetId : active.keySet()) {
+                if (!isAuthorizedOwner(source, companionManager, targetId)) {
+                    continue;
+                }
+                ActionResult r = companionManager.executeAction(source.getServer(), targetId, action, effectiveArg, true);
+                if (r.ok()) {
+                    succeeded++;
+                }
+            }
+            final int totalOk = succeeded;
+            final String reportAction = action;
+            source.sendSuccess(() -> Component.literal("[Twilight] Squad -> " + reportAction + " (" + totalOk + " bots)."), false);
+            return totalOk > 0 ? 1 : 0;
+        }
+        return executeInlineAction(source, companionManager, rawBotId, action, effectiveArg);
     }
 }

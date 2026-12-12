@@ -45,7 +45,8 @@ public final class CompanionChestGoal extends Goal {
     public enum Operation {
         STORE,
         TAKE,
-        VIEW
+        VIEW,
+        SORT
     }
 
     public record ChestTask(
@@ -170,19 +171,29 @@ public final class CompanionChestGoal extends Goal {
                 return;
             }
 
-            int moved = task.operation() == Operation.STORE
-                    ? transferBackpackToChest(companion.getBackpack().getContainer(), container, task.itemQuery(), task.count())
-                    : transferChestToBackpack(container, companion.getBackpack(), task.itemQuery(), task.count());
+            int moved;
+            String reportLabel = task.itemQuery();
+            if (task.operation() == Operation.SORT) {
+                moved = transferCategoryToChest(companion.getBackpack().getContainer(), container, task.itemQuery());
+            } else if (task.operation() == Operation.STORE) {
+                moved = transferBackpackToChest(companion.getBackpack().getContainer(), container, task.itemQuery(), task.count());
+            } else {
+                moved = transferChestToBackpack(container, companion.getBackpack(), task.itemQuery(), task.count());
+            }
 
             if (moved <= 0) {
-                String msg = task.operation() == Operation.STORE
-                        ? "nothing matching to put in the chest."
-                        : "couldn't find that in the chest.";
+                String msg = task.operation() == Operation.TAKE
+                        ? "couldn't find that in the chest."
+                        : (task.operation() == Operation.SORT
+                        ? "nothing for '" + reportLabel + "' chest to sort."
+                        : "nothing matching to put in the chest.");
                 companion.recordActionResult(msg);
-                companion.sayInChat(msg);
+                if (task.operation() != Operation.SORT) {
+                    companion.sayInChat(msg);
+                }
             } else {
-                companion.recordActionResult((task.operation() == Operation.STORE ? "stored " : "took ")
-                        + moved + " " + task.itemQuery());
+                String verb = task.operation() == Operation.TAKE ? "took " : "stored ";
+                companion.recordActionResult(verb + moved + " " + reportLabel);
                 if (task.operation() == Operation.TAKE) {
                     EquipmentSelector.equipBestGear(companion);
                 }
@@ -425,6 +436,89 @@ public final class CompanionChestGoal extends Goal {
             }
         }
         return original - working.getCount();
+    }
+
+    /**
+     * Classifies an item ID into a human-friendly storage chest category ("ores", "wood",
+     * "food", "stone", "gear", "misc") for auto-sorting labeled chests.
+     */
+    public static String categorizeItemId(String rawItemId, boolean isEdible) {
+        if (rawItemId == null || rawItemId.isBlank()) {
+            return "misc";
+        }
+        String id = rawItemId.trim().toLowerCase();
+        if (id.contains("ore") || id.startsWith("raw_") || id.endsWith("_ingot") || id.endsWith("_nugget")
+                || id.equals("diamond") || id.equals("emerald") || id.equals("coal") || id.equals("charcoal")
+                || id.equals("redstone") || id.equals("lapis_lazuli") || id.equals("quartz")
+                || id.equals("amethyst_shard") || id.equals("ancient_debris") || id.equals("netherite_scrap")) {
+            return "ores";
+        }
+        if (id.endsWith("_log") || id.endsWith("_wood") || id.endsWith("_planks")
+                || id.equals("stick") || id.endsWith("_sapling") || id.equals("bamboo")
+                || id.endsWith("_stem") || id.endsWith("_hyphae")) {
+            return "wood";
+        }
+        if (isEdible && !SurvivalReflexController.isBannedFoodId(id)) {
+            return "food";
+        }
+        if (id.equals("cobblestone") || id.equals("cobbled_deepslate") || id.equals("stone")
+                || id.equals("deepslate") || id.equals("dirt") || id.equals("grass_block")
+                || id.equals("sand") || id.equals("gravel") || id.equals("clay_ball")
+                || id.equals("andesite") || id.equals("diorite") || id.equals("granite")
+                || id.equals("tuff") || id.equals("basalt") || id.equals("netherrack") || id.equals("sandstone")) {
+            return "stone";
+        }
+        if (id.endsWith("_sword") || id.endsWith("_pickaxe") || id.endsWith("_axe")
+                || id.endsWith("_shovel") || id.endsWith("_hoe") || id.endsWith("_helmet")
+                || id.endsWith("_chestplate") || id.endsWith("_leggings") || id.endsWith("_boots")
+                || id.equals("bow") || id.equals("crossbow") || id.equals("arrow")
+                || id.equals("spectral_arrow") || id.equals("shield") || id.equals("trident")
+                || id.equals("mace") || id.equals("shears") || id.equals("fishing_rod")) {
+            return "gear";
+        }
+        return "misc";
+    }
+
+    private static int transferCategoryToChest(SimpleContainer backpack, Container chest, String rawCategory) {
+        String cat = CompanionEntity.normalizePlaceName(rawCategory);
+        if (cat.endsWith("_chest")) {
+            cat = cat.substring(0, cat.length() - 6);
+        }
+        boolean catchAll = "base".equals(cat) || "storage".equals(cat) || "misc".equals(cat);
+        boolean keptFoodStack = false;
+        int movedTotal = 0;
+
+        for (int i = 0; i < backpack.getContainerSize(); i++) {
+            ItemStack slot = backpack.getItem(i);
+            if (slot.isEmpty()) continue;
+            String id = CompanionInventory.getItemId(slot);
+            boolean edible = slot.has(net.minecraft.core.component.DataComponents.FOOD);
+            String itemCat = categorizeItemId(id, edible);
+
+            // Never deposit essential tools/buckets/torches/totems during auto-sort
+            if ("gear".equals(itemCat) || id.contains("bucket") || id.equals("torch") || id.equals("totem_of_undying")) {
+                continue;
+            }
+            // Keep 1 stack of good food in backpack for survival
+            if ("food".equals(itemCat) && !keptFoodStack) {
+                keptFoodStack = true;
+                continue;
+            }
+            boolean match = catchAll
+                    ? ("misc".equals(cat) ? "misc".equals(itemCat) : true)
+                    : cat.equals(itemCat);
+            if (!match) continue;
+
+            int inserted = insertIntoContainer(chest, slot.copy());
+            if (inserted > 0) {
+                backpack.removeItem(i, inserted);
+                movedTotal += inserted;
+            }
+        }
+        if (movedTotal > 0) {
+            chest.setChanged();
+        }
+        return movedTotal;
     }
 
     private static String summarizeContainer(Container container) {

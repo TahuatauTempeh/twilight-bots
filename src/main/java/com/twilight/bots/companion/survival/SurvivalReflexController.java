@@ -3,14 +3,20 @@ package com.twilight.bots.companion.survival;
 import com.twilight.bots.companion.CompanionEntity;
 import com.twilight.bots.companion.CompanionInventory;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.effect.MobEffect;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.Fluids;
@@ -65,6 +71,8 @@ public final class SurvivalReflexController {
         }
 
         tickHungerAndRegen();
+        tickWaterBucketMlg(level);
+        tryDrinkEmergencyPotion(level);
         tickAutoEat();
         tickTempWaterScoop(level);
 
@@ -78,6 +86,7 @@ public final class SurvivalReflexController {
         passiveTorchTicks++;
         if (passiveTorchTicks >= PASSIVE_TORCH_INTERVAL_TICKS) {
             passiveTorchTicks = 0;
+            EquipmentSelector.ensureGoldArmorInNether(companion);
             if (companion.getBehaviors().isAutoTorch() && !level.canSeeSky(companion.blockPosition())) {
                 if (BasicCrafter.tryPlaceTorchIfDark(level, companion)) {
                     companion.recordReflex("placed torch");
@@ -169,6 +178,85 @@ public final class SurvivalReflexController {
 
     public static boolean isBannedFoodId(String itemId) {
         return itemId != null && BANNED_FOODS.contains(itemId.trim().toLowerCase());
+    }
+
+    private void tickWaterBucketMlg(ServerLevel level) {
+        if (companion.onGround()
+                || companion.isInWater()
+                || companion.fallDistance <= 4.0
+                || companion.getDeltaMovement().y >= -0.35
+                || level.dimension() == Level.NETHER
+                || tempWaterPos != null) {
+            return;
+        }
+        BlockPos feet = companion.blockPosition();
+        BlockPos placePos = null;
+        for (int dy = 0; dy >= -2; dy--) {
+            BlockPos candidate = feet.offset(0, dy, 0);
+            BlockPos floor = candidate.below();
+            if (level.getBlockState(candidate).canBeReplaced()
+                    && !level.getBlockState(floor).getCollisionShape(level, floor).isEmpty()) {
+                placePos = candidate;
+                break;
+            }
+        }
+        if (placePos == null || !replaceBucketInBackpack(Items.WATER_BUCKET, Items.BUCKET)) {
+            return;
+        }
+        level.setBlockAndUpdate(placePos, Blocks.WATER.defaultBlockState());
+        companion.resetFallDistance();
+        companion.playSound(SoundEvents.BUCKET_EMPTY, 0.9F, 1.0F);
+        tempWaterPos = placePos.immutable();
+        tempWaterScoopTicks = 8;
+        companion.recordReflex("water bucket MLG");
+    }
+
+    private void tryDrinkEmergencyPotion(ServerLevel level) {
+        if (eatCooldownTicks > 0) {
+            return;
+        }
+        BlockPos feet = companion.blockPosition();
+        boolean needsFireRes = (companion.isOnFire() || isHazardBlock(level, feet))
+                && !companion.hasEffect(MobEffects.FIRE_RESISTANCE);
+        boolean needsHeal = companion.getHealth() <= 10.0F;
+        if (!needsFireRes && !needsHeal) {
+            return;
+        }
+
+        SimpleContainer container = companion.getBackpack().getContainer();
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack stack = container.getItem(i);
+            if (stack.isEmpty() || !stack.is(Items.POTION)) {
+                continue;
+            }
+            PotionContents contents = stack.get(DataComponents.POTION_CONTENTS);
+            if (contents == null) {
+                continue;
+            }
+            boolean match = (needsFireRes && hasPotionEffect(contents, MobEffects.FIRE_RESISTANCE))
+                    || (needsHeal && (hasPotionEffect(contents, MobEffects.INSTANT_HEALTH)
+                    || (hasPotionEffect(contents, MobEffects.REGENERATION) && !companion.hasEffect(MobEffects.REGENERATION))));
+            if (!match) {
+                continue;
+            }
+            container.removeItem(i, 1);
+            companion.getBackpack().addItem(new ItemStack(Items.GLASS_BOTTLE, 1));
+            contents.applyToLivingEntity(companion, 1.0F);
+            companion.playSound(SoundEvents.GENERIC_DRINK.value(), 0.9F, 1.0F);
+            companion.recordReflex("drank potion");
+            eatCooldownTicks = EAT_COOLDOWN_TICKS;
+            companion.notifyStatusChanged();
+            return;
+        }
+    }
+
+    private static boolean hasPotionEffect(PotionContents contents, Holder<MobEffect> targetEffect) {
+        for (MobEffectInstance inst : contents.getAllEffects()) {
+            if (inst.getEffect().equals(targetEffect)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void tickTempWaterScoop(ServerLevel level) {
