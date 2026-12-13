@@ -169,6 +169,10 @@ The mod polls `mc_commands` every `pollIntervalMs` (default `1500ms`), executes 
 | `surface` | `""` or `"32"` | Step-digs safely upward out of caves until seeing open sky (12–48 steps) |
 | `farm` (`harvest`) | `"all"` or `"wheat"` | Harvests nearby mature crops and replants them automatically |
 | `build` (`shelter`, `bridge`, `wall`, `staircase`) | `"shelter"`, `"bridge 10"`, `"wall"`, `"staircase down 8"` | Builds a 5x5 hut (with doorway & torch), straight bridge, wall, or ascending/descending staircase using safe backpack blocks |
+| `list_houses` (`housing`) | `""` | Lists available built-in vanilla & device `.nbt` house blueprints in chat |
+| `build_nbt_preview` (`preview_house`) | `"taiga_cabin"` or `"custom:my_house"` | Analyzes a `.nbt` house blueprint's ingredients (`have` vs `missing`) and asks the player to confirm before gathering & building |
+| `confirm_build` | `""` | Confirms the pending `.nbt` house preview and starts auto-gathering missing ingredients + building |
+| `build_nbt` / `build_nbt_look` | `"vanilla:taiga_cabin"` | Checks `.nbt` house materials, automatically queues gather/smelt/craft steps for missing blocks, and builds block-by-block |
 | `breed` | `"cows"` or `"all"` | Feeds nearby adult animals with matching feed in backpack to breed them |
 | `shear` | `""` | Uses `shears` from backpack/mainhand to shear nearby woolly sheep |
 | `fish` | `""` or `"5"` | Walks to nearby water bank with a `fishing_rod` and rolls real vanilla `FISHING` loot tables into backpack |

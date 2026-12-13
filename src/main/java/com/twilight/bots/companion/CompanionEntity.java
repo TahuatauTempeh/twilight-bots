@@ -99,13 +99,20 @@ public class CompanionEntity extends PathfinderMob {
             SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.BOOLEAN);
     private static final EntityDataAccessor<Boolean> DATA_EMOTE_CROUCH =
             SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.BOOLEAN);
+    private static final EntityDataAccessor<String> DATA_INVENTORY_COUNTS =
+            SynchedEntityData.defineId(CompanionEntity.class, EntityDataSerializers.STRING);
 
     public record QueuedStep(String action, String arg) {
     }
 
+    public record PendingBuildConfirmation(
+            String blueprintId, BlockPos origin, Direction facing, long expiresAtMs
+    ) {
+    }
+
     private static final int MAX_SAVED_PLACES = 16;
     private static final int MAX_RECENT_REFLEXES = 3;
-    private static final int MAX_QUEUED_STEPS = 5;
+    private static final int MAX_QUEUED_STEPS = 14;
 
     private final CompanionInventory backpack = new CompanionInventory();
     private final CompanionBehaviorConfig behaviors = new CompanionBehaviorConfig();
@@ -131,6 +138,7 @@ public class CompanionEntity extends PathfinderMob {
     private CompanionBuildGoal.BuildTask buildTask;
     private CompanionRanchGoal.RanchTask ranchTask;
     private CompanionFishGoal.FishTask fishTask;
+    private PendingBuildConfirmation pendingBuild;
     private CompanionGatherGoal.GatherTask pendingFollowUpGather;
     private CompanionCraftGoal.CraftTask pendingFollowUpCraft;
     private BlockPos homePos;
@@ -206,6 +214,7 @@ public class CompanionEntity extends PathfinderMob {
         builder.define(DATA_INVENTORY_SUMMARY, "empty");
         builder.define(DATA_AUTO_PROGRESS, false);
         builder.define(DATA_EMOTE_CROUCH, false);
+        builder.define(DATA_INVENTORY_COUNTS, "");
     }
 
     @Override
@@ -777,6 +786,27 @@ public class CompanionEntity extends PathfinderMob {
         this.fishTask = null;
     }
 
+    public void setPendingBuild(String blueprintId, BlockPos origin, Direction facing) {
+        this.pendingBuild = new PendingBuildConfirmation(
+                blueprintId,
+                origin != null ? origin.immutable() : this.blockPosition(),
+                facing != null ? facing : this.getDirection(),
+                System.currentTimeMillis() + 120_000L
+        );
+    }
+
+    public Optional<PendingBuildConfirmation> getPendingBuild() {
+        if (pendingBuild == null || System.currentTimeMillis() > pendingBuild.expiresAtMs()) {
+            pendingBuild = null;
+            return Optional.empty();
+        }
+        return Optional.of(pendingBuild);
+    }
+
+    public void clearPendingBuild() {
+        this.pendingBuild = null;
+    }
+
     public CompanionBehaviorConfig getBehaviors() {
         return behaviors;
     }
@@ -873,10 +903,41 @@ public class CompanionEntity extends PathfinderMob {
         return (s == null || s.isBlank()) ? "empty" : s;
     }
 
+    public Map<String, Integer> getSyncedInventoryCounts() {
+        if (!this.level().isClientSide()) {
+            return collectLiveInventoryCounts();
+        }
+        Map<String, Integer> map = new LinkedHashMap<>();
+        String encoded = this.entityData.get(DATA_INVENTORY_COUNTS);
+        if (encoded == null || encoded.isBlank()) {
+            return map;
+        }
+        for (String entry : encoded.split(";")) {
+            int eq = entry.indexOf('=');
+            if (eq <= 0 || eq >= entry.length() - 1) continue;
+            try {
+                map.put(entry.substring(0, eq), Integer.parseInt(entry.substring(eq + 1)));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return map;
+    }
+
+    private Map<String, Integer> collectLiveInventoryCounts() {
+        Map<String, Integer> counts = new LinkedHashMap<>(this.backpack.summarize());
+        for (EquipmentSlot slot : new EquipmentSlot[]{EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND}) {
+            ItemStack s = getItemBySlot(slot);
+            if (!s.isEmpty()) {
+                counts.merge(CompanionInventory.getItemId(s), s.getCount(), Integer::sum);
+            }
+        }
+        return counts;
+    }
+
     public void syncClientInventorySummary() {
-        Map<String, Integer> raw = this.backpack.summarize();
+        Map<String, Integer> raw = collectLiveInventoryCounts();
         String sum;
-        if (raw == null || raw.isEmpty()) {
+        if (raw.isEmpty()) {
             sum = "empty";
         } else {
             StringBuilder sb = new StringBuilder();
@@ -891,6 +952,17 @@ public class CompanionEntity extends PathfinderMob {
             sum = sum.substring(0, 157) + "...";
         }
         this.entityData.set(DATA_INVENTORY_SUMMARY, sum);
+
+        StringBuilder encoded = new StringBuilder();
+        for (Map.Entry<String, Integer> entry : raw.entrySet()) {
+            String pair = entry.getKey() + "=" + entry.getValue();
+            if (!encoded.isEmpty() && encoded.length() + pair.length() + 1 > 1200) {
+                break;
+            }
+            if (!encoded.isEmpty()) encoded.append(';');
+            encoded.append(pair);
+        }
+        this.entityData.set(DATA_INVENTORY_COUNTS, encoded.toString());
     }
 
     public void recordReflex(String note) {

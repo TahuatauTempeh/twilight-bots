@@ -2,6 +2,7 @@ package com.twilight.bots.companion;
 
 import com.twilight.bots.companion.survival.AutonomousRoutineGoal;
 import com.twilight.bots.companion.survival.BasicCrafter;
+import com.twilight.bots.companion.survival.BuildMaterialPlanner;
 import com.twilight.bots.companion.survival.CompanionBuildGoal;
 import com.twilight.bots.companion.survival.CompanionChestGoal;
 import com.twilight.bots.companion.survival.CompanionDigGoal;
@@ -12,6 +13,8 @@ import com.twilight.bots.companion.survival.CompanionSmeltGoal;
 import com.twilight.bots.companion.survival.EquipmentSelector;
 import com.twilight.bots.companion.survival.LiveRecipeResolver;
 import com.twilight.bots.companion.survival.MovementAssist;
+import com.twilight.bots.companion.survival.NbtBlueprint;
+import com.twilight.bots.companion.survival.NbtBlueprintLibrary;
 import com.twilight.bots.companion.survival.WorldScanner;
 import com.twilight.bots.config.BotProfile;
 import com.twilight.bots.config.TwilightConfig;
@@ -1189,6 +1192,106 @@ public final class CompanionManager {
                         "crop", crop
                 ));
             });
+            case "list_houses", "housing" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                List<NbtBlueprint> all = NbtBlueprintLibrary.listAll();
+                StringBuilder names = new StringBuilder();
+                int shown = 0;
+                for (NbtBlueprint bp : all) {
+                    if (shown >= 6) {
+                        names.append(", ...");
+                        break;
+                    }
+                    if (shown > 0) names.append(", ");
+                    names.append(bp.displayName());
+                    shown++;
+                }
+                companion.sayInChat("which house? (" + names + ") — or press G -> Housing to inspect ingredients & .nbt files!");
+                return ActionResult.success("listed_houses", Map.of("bot_id", botId, "count", all.size()));
+            });
+            case "build_nbt_preview", "preview_house" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                Optional<NbtBlueprint> bpOpt = NbtBlueprintLibrary.findByIdOrName(arg);
+                if (bpOpt.isEmpty()) {
+                    companion.sayInChat("couldn't find house '" + arg + "'. press G -> Housing to browse available .nbt houses.");
+                    return ActionResult.failure("unknown_blueprint");
+                }
+                NbtBlueprint bp = bpOpt.get();
+                ServerPlayer owner = findPreferredPlayer(server, companion.getOwnerName());
+                BlockPos origin = companion.blockPosition().relative(owner != null ? owner.getDirection() : companion.getDirection(), 2);
+                Direction facing = owner != null ? owner.getDirection() : companion.getDirection();
+                var report = BuildMaterialPlanner.analyze(bp, companion.getSyncedInventoryCounts());
+                companion.setPendingBuild(bp.id(), origin, facing);
+                companion.recordActionResult("preview " + bp.displayName());
+                companion.sayInChat(report.formatChatSummary(bp.displayName()) + " — say 'confirm build' to start!");
+                return ActionResult.success("preview_ready", Map.of(
+                        "bot_id", botId,
+                        "blueprint", bp.id(),
+                        "total_required", report.totalRequired(),
+                        "total_have", report.totalHave(),
+                        "total_missing", report.totalMissing()
+                ));
+            });
+            case "confirm_build" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                Optional<CompanionEntity.PendingBuildConfirmation> pending = companion.getPendingBuild();
+                if (pending.isEmpty()) {
+                    companion.sayInChat("no house pending confirmation — ask me to 'build <house>' or press G -> Housing.");
+                    return ActionResult.failure("no_pending_build");
+                }
+                var conf = pending.get();
+                companion.clearPendingBuild();
+                Optional<NbtBlueprint> bpOpt = NbtBlueprintLibrary.findByIdOrName(conf.blueprintId());
+                if (bpOpt.isEmpty()) {
+                    return ActionResult.failure("unknown_blueprint");
+                }
+                return startNbtBuildWithAutoPrep(server, botId, ownerAuthorized, companion, bpOpt.get(), conf.origin(), conf.facing());
+            });
+            case "build_nbt" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                if (arg == null || arg.isBlank()) {
+                    return executeAction(server, botId, "list_houses", "", ownerAuthorized);
+                }
+                String[] parts = arg.trim().split("\\s+");
+                Optional<NbtBlueprint> bpOpt = NbtBlueprintLibrary.findByIdOrName(parts[0]);
+                if (bpOpt.isEmpty()) {
+                    companion.sayInChat("unknown house blueprint '" + parts[0] + "'.");
+                    return ActionResult.failure("unknown_blueprint");
+                }
+                ServerPlayer owner = findPreferredPlayer(server, companion.getOwnerName());
+                Direction facing = owner != null ? owner.getDirection() : companion.getDirection();
+                BlockPos origin = companion.blockPosition().relative(facing, 2);
+                if (parts.length >= 4 && isInteger(parts[1]) && isInteger(parts[2]) && isInteger(parts[3])) {
+                    origin = new BlockPos(Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]));
+                    if (parts.length >= 5) {
+                        Direction parsedDir = Direction.byName(parts[4].toLowerCase());
+                        if (parsedDir != null && parsedDir.getAxis().isHorizontal()) {
+                            facing = parsedDir;
+                        }
+                    }
+                }
+                return startNbtBuildWithAutoPrep(server, botId, ownerAuthorized, companion, bpOpt.get(), origin, facing);
+            });
+            case "build_nbt_ready" -> withCompanion(server, botId, ownerAuthorized, companion -> {
+                String[] parts = arg == null ? new String[0] : arg.trim().split("\\s+");
+                if (parts.length < 1) {
+                    return ActionResult.failure("missing_blueprint");
+                }
+                Optional<NbtBlueprint> bpOpt = NbtBlueprintLibrary.findByIdOrName(parts[0]);
+                if (bpOpt.isEmpty()) {
+                    return ActionResult.failure("unknown_blueprint");
+                }
+                Direction facing = companion.getDirection();
+                BlockPos origin = companion.blockPosition().relative(facing, 2);
+                if (parts.length >= 4 && isInteger(parts[1]) && isInteger(parts[2]) && isInteger(parts[3])) {
+                    origin = new BlockPos(Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]));
+                    if (parts.length >= 5) {
+                        Direction d = Direction.byName(parts[4].toLowerCase());
+                        if (d != null && d.getAxis().isHorizontal()) {
+                            facing = d;
+                        }
+                    }
+                }
+                companion.startBuildTask(new CompanionBuildGoal.BuildTask(bpOpt.get(), origin, facing));
+                companion.notifyStatusChanged();
+                return ActionResult.success("building_nbt", Map.of("bot_id", botId, "blueprint", bpOpt.get().id()));
+            });
             case "build", "shelter", "bridge", "staircase", "stairs", "wall" -> withCompanion(server, botId, ownerAuthorized, companion -> {
                 String lowerArg = (arg == null ? "" : arg.trim().toLowerCase());
                 String combined = ("build".equals(action) ? lowerArg : (action + " " + lowerArg)).trim();
@@ -1341,6 +1444,39 @@ public final class CompanionManager {
             });
             default -> ActionResult.unhandled();
         };
+    }
+
+    private ActionResult startNbtBuildWithAutoPrep(
+            MinecraftServer server,
+            String botId,
+            boolean ownerAuthorized,
+            CompanionEntity companion,
+            NbtBlueprint blueprint,
+            BlockPos origin,
+            Direction facing
+    ) {
+        companion.clearPendingFollowUps();
+        companion.clearPendingBuild();
+        var report = BuildMaterialPlanner.analyze(blueprint, companion.getSyncedInventoryCounts());
+        companion.sayInChat(report.formatChatSummary(blueprint.displayName()));
+
+        if (report.isReady()) {
+            companion.startBuildTask(new CompanionBuildGoal.BuildTask(blueprint, origin, facing));
+            companion.notifyStatusChanged();
+            return ActionResult.success("building_nbt", Map.of("bot_id", botId, "blueprint", blueprint.id()));
+        }
+
+        List<CompanionEntity.QueuedStep> steps = BuildMaterialPlanner.planPrepSteps(blueprint, report, origin, facing);
+        if (steps.size() <= 1) {
+            companion.startBuildTask(new CompanionBuildGoal.BuildTask(blueprint, origin, facing));
+            companion.notifyStatusChanged();
+            return ActionResult.success("building_nbt", Map.of("bot_id", botId, "blueprint", blueprint.id()));
+        }
+
+        CompanionEntity.QueuedStep first = steps.removeFirst();
+        companion.enqueueSteps(steps);
+        companion.recordActionResult("prepping " + blueprint.displayName());
+        return executeAction(server, botId, first.action(), first.arg(), ownerAuthorized);
     }
 
     private ActionResult withCompanion(

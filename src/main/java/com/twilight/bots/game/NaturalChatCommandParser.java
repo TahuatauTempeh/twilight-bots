@@ -8,6 +8,8 @@ import com.twilight.bots.companion.survival.CompanionDigGoal;
 import com.twilight.bots.companion.survival.CompanionGatherGoal;
 import com.twilight.bots.companion.survival.GatherHint;
 import com.twilight.bots.companion.survival.MovementAssist;
+import com.twilight.bots.companion.survival.NbtBlueprint;
+import com.twilight.bots.companion.survival.NbtBlueprintLibrary;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.MinecraftServer;
@@ -660,13 +662,38 @@ public final class NaturalChatCommandParser {
             return Optional.of(ParsedChatAction.simple("dig", "tunnel " + len));
         }
 
-        // 0e. Farming, building, ranching, fishing, sorting, boats, emotes
+        // 0e. Farming, building (.nbt houses + quick shapes), ranching, fishing, sorting, boats, emotes
+        if (lower.matches(".*\\b(?:confirm\\s+build|yes\\s+build|go\\s+ahead\\s+and\\s+build|build\\s+it\\s+now|start\\s+building)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("confirm_build", ""));
+        }
+        if (lower.matches(".*\\bbuild\\s+(?:a\\s+|an\\s+|me\\s+a\\s+)?(?:house|home|building|blueprint)\\b.*")) {
+            return Optional.of(ParsedChatAction.simple("list_houses", ""));
+        }
+        Matcher namedHouse = Pattern.compile(
+                "\\bbuild\\s+(?:a\\s+|an\\s+|the\\s+|me\\s+(?:a\\s+)?)?([a-z0-9_\\s-]{3,40})"
+        ).matcher(lower);
+        if (namedHouse.find()) {
+            String candidate = trimTrailingFiller(namedHouse.group(1).trim())
+                    .replaceFirst("\\s+(?:here|there)$", "").trim();
+            if (!candidate.isEmpty() && !candidate.matches("^(shelter|hut|bridge|wall|staircase|stairs|up).*")) {
+                Optional<NbtBlueprint> matchedBp = NbtBlueprintLibrary.findByIdOrName(candidate);
+                if (matchedBp.isPresent()) {
+                    return Optional.of(ParsedChatAction.simple("build_nbt_preview", matchedBp.get().id()));
+                }
+            }
+        }
         Matcher buildMatcher = BUILD_PATTERN.matcher(lower);
         if (buildMatcher.find()) {
             String shape = buildMatcher.group(1);
             String dir = buildMatcher.group(2);
             String len = buildMatcher.group(3);
-            if ("shelter".equals(shape) || "hut".equals(shape) || "house".equals(shape) || "cabin".equals(shape)) {
+            if ("house".equals(shape)) {
+                return Optional.of(ParsedChatAction.simple("list_houses", ""));
+            }
+            if ("cabin".equals(shape)) {
+                return Optional.of(ParsedChatAction.simple("build_nbt_preview", "vanilla:taiga_cabin"));
+            }
+            if ("shelter".equals(shape) || "hut".equals(shape)) {
                 return Optional.of(ParsedChatAction.simple("build", "shelter"));
             }
             if ("bridge".equals(shape)) {

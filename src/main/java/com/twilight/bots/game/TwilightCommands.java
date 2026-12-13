@@ -203,6 +203,22 @@ public final class TwilightCommands {
     ) {
         String action = rawAction == null ? "" : rawAction.trim().toLowerCase();
         String effectiveArg = rawArg == null ? "" : rawArg;
+        if ("build_nbt_look".equals(action)) {
+            ServerPlayer player = source.getPlayer();
+            if (player == null) {
+                source.sendFailure(Component.literal("[Twilight] Only a player can use crosshair targeting."));
+                return 0;
+            }
+            var lookPos = LookTargetResolver.raycastBlock(player, 32.0);
+            if (lookPos.isEmpty()) {
+                source.sendFailure(Component.literal("[Twilight] Not looking at any block within range."));
+                return 0;
+            }
+            var p = lookPos.get().above();
+            String bpId = effectiveArg.trim().split("\\s+")[0];
+            action = "build_nbt";
+            effectiveArg = bpId + " " + p.getX() + " " + p.getY() + " " + p.getZ() + " " + player.getDirection().getName();
+        }
         if ("goto_look".equals(action)) {
             ServerPlayer player = source.getPlayer();
             if (player == null) {
