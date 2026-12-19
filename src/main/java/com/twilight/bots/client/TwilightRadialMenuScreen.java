@@ -14,32 +14,53 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Quick Radial Command Wheel (hold or tap G): click any slice or release G while hovering
- * to issue Follow / Guard / Come Here / Build Shelter / Stay / Sort Chests / Auto-Progress
- * to the selected companion or the whole squad ("all").
+ * Clean, paginated Quick Radial Command Wheel (press G):
+ * Split into 3 spacious 6-slice sections (Core / Chores / Survival) so it never feels crowded,
+ * with a direct Housing slice opening TwilightHousingScreen and scroll-wheel / button page switching.
  */
 public final class TwilightRadialMenuScreen extends Screen {
     private record RadialOption(String label, String actionCmd, int accentColor) {
     }
 
-    private static final List<RadialOption> OPTIONS = List.of(
-            new RadialOption("Follow", "follow", 0xFF55FFAA),
-            new RadialOption("Guard", "guard", 0xFFFFAA55),
-            new RadialOption("Come Here", "goto_look", 0xFF55CCFF),
-            new RadialOption("Shelter", "build shelter", 0xFFFFDD55),
-            new RadialOption("Stay", "stay", 0xFFFF6666),
-            new RadialOption("Sort Chests", "sort", 0xFFBB88FF),
-            new RadialOption("Auto-Prog", "progress", 0xFF55FF55),
-            new RadialOption("Dashboard", "__dashboard__", 0xFFAAAAAA)
+    private static final List<String> PAGE_NAMES = List.of("Core", "Chores", "Survival");
+    private static final List<List<RadialOption>> PAGES = List.of(
+            // Page 1: Core Commands + Housing Studio
+            List.of(
+                    new RadialOption("Follow", "follow", 0xFF55FFAA),
+                    new RadialOption("Guard", "guard", 0xFFFFAA55),
+                    new RadialOption("Come Here", "goto_look", 0xFF55CCFF),
+                    new RadialOption("Stay", "stay", 0xFFFF6666),
+                    new RadialOption("Housing", "__housing__", 0xFFFFDD55),
+                    new RadialOption("Dashboard", "__dashboard__", 0xFFAAAAAA)
+            ),
+            // Page 2: Chores & Building
+            List.of(
+                    new RadialOption("Housing", "__housing__", 0xFFFFDD55),
+                    new RadialOption("Sort Chests", "sort", 0xFFBB88FF),
+                    new RadialOption("Farm", "farm", 0xFF66EE77),
+                    new RadialOption("Breed", "breed", 0xFFFF99CC),
+                    new RadialOption("Shear", "shear", 0xFFEEEEEE),
+                    new RadialOption("Go Fish", "fish", 0xFF66BBFF)
+            ),
+            // Page 3: Survival & Movement
+            List.of(
+                    new RadialOption("Auto-Prog", "progress", 0xFF55FF55),
+                    new RadialOption("Equip Gear", "armor", 0xFF88CCFF),
+                    new RadialOption("Eat Food", "eat", 0xFFFFBB66),
+                    new RadialOption("Sleep", "sleep", 0xFF9999FF),
+                    new RadialOption("Sit / Stand", "sit", 0xFFEEAA88),
+                    new RadialOption("Roam", "roam", 0xFFAAFFCC)
+            )
     );
 
-    private static final int RING_RADIUS = 84;
+    private static final int RING_RADIUS = 92;
     private static final int CARD_HALF_W = 42;
     private static final int CARD_HALF_H = 14;
 
     private final KeyMapping triggerKey;
     private final List<String> targets = new ArrayList<>();
     private int targetIndex = 0;
+    private int pageIndex = 0;
     private int hoveredIndex = -1;
     private long openedAtMs = 0L;
 
@@ -72,10 +93,14 @@ public final class TwilightRadialMenuScreen extends Screen {
         if (targetIndex >= targets.size()) {
             targetIndex = 0;
         }
+        rebuildCenterControls();
+    }
 
+    private void rebuildCenterControls() {
         this.clearWidgets();
         int cx = this.width / 2;
         int cy = this.height / 2;
+
         this.addRenderableWidget(
                 Button.builder(
                                 Component.literal("Target: " + formatTargetLabel()),
@@ -86,7 +111,34 @@ public final class TwilightRadialMenuScreen extends Screen {
                                     btn.setMessage(Component.literal("Target: " + formatTargetLabel()));
                                 }
                         )
-                        .bounds(cx - 56, cy - 10, 112, 20)
+                        .bounds(cx - 52, cy - 19, 104, 18)
+                        .build()
+        );
+
+        this.addRenderableWidget(
+                Button.builder(Component.literal("<"), btn -> {
+                            pageIndex = (pageIndex + PAGES.size() - 1) % PAGES.size();
+                            rebuildCenterControls();
+                        })
+                        .bounds(cx - 52, cy + 3, 22, 16)
+                        .build()
+        );
+
+        this.addRenderableWidget(
+                Button.builder(Component.literal(PAGE_NAMES.get(pageIndex)), btn -> {
+                            pageIndex = (pageIndex + 1) % PAGES.size();
+                            rebuildCenterControls();
+                        })
+                        .bounds(cx - 28, cy + 3, 56, 16)
+                        .build()
+        );
+
+        this.addRenderableWidget(
+                Button.builder(Component.literal(">"), btn -> {
+                            pageIndex = (pageIndex + 1) % PAGES.size();
+                            rebuildCenterControls();
+                        })
+                        .bounds(cx + 30, cy + 3, 22, 16)
                         .build()
         );
     }
@@ -99,42 +151,70 @@ public final class TwilightRadialMenuScreen extends Screen {
         return "all".equalsIgnoreCase(raw) ? "ALL (Squad)" : raw;
     }
 
+    private List<RadialOption> currentOptions() {
+        return PAGES.get(pageIndex);
+    }
+
     private int computeHoveredIndex(double mouseX, double mouseY) {
         int cx = this.width / 2;
         int cy = this.height / 2;
         double dx = mouseX - cx;
         double dy = mouseY - cy;
         double distSq = dx * dx + dy * dy;
-        if (distSq < 26.0 * 26.0) {
+        if (distSq < 48.0 * 48.0) {
             return -1;
         }
-        double angle = Math.atan2(dy, dx); // -PI..PI, right=0, top=-PI/2
-        double shifted = angle + Math.PI / 2.0 + Math.PI / 8.0; // align 0 with top (-90 deg)
+        List<RadialOption> opts = currentOptions();
+        double angle = Math.atan2(dy, dx);
+        double halfSector = Math.PI / opts.size();
+        double shifted = angle + Math.PI / 2.0 + halfSector;
         while (shifted < 0) {
             shifted += Math.PI * 2.0;
         }
-        int idx = (int) Math.floor((shifted / (Math.PI * 2.0)) * OPTIONS.size());
-        return ((idx % OPTIONS.size()) + OPTIONS.size()) % OPTIONS.size();
+        int idx = (int) Math.floor((shifted / (Math.PI * 2.0)) * opts.size());
+        return ((idx % opts.size()) + opts.size()) % opts.size();
     }
 
     private void executeSelection(int idx) {
-        if (idx < 0 || idx >= OPTIONS.size()) {
+        List<RadialOption> opts = currentOptions();
+        if (idx < 0 || idx >= opts.size()) {
             return;
         }
-        RadialOption opt = OPTIONS.get(idx);
+        RadialOption opt = opts.get(idx);
         Minecraft mc = this.minecraft;
         if (mc == null || mc.player == null) {
+            return;
+        }
+        String target = targets.isEmpty() ? "all" : targets.get(targetIndex);
+        String singleBot = "all".equalsIgnoreCase(target) ? "" : target;
+
+        if ("__housing__".equals(opt.actionCmd())) {
+            mc.gui.setScreen(new TwilightHousingScreen(this, singleBot));
             return;
         }
         if ("__dashboard__".equals(opt.actionCmd())) {
             mc.gui.setScreen(new TwilightInviteScreen(null));
             return;
         }
-        String target = targets.isEmpty() ? "all" : targets.get(targetIndex);
         if (mc.player.connection != null) {
             mc.player.connection.sendCommand("twilight action " + target + " " + opt.actionCmd());
         }
         mc.gui.setScreen(null);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (scrollY > 0) {
+            pageIndex = (pageIndex + PAGES.size() - 1) % PAGES.size();
+            rebuildCenterControls();
+            return true;
+        }
+        if (scrollY < 0) {
+            pageIndex = (pageIndex + 1) % PAGES.size();
+            rebuildCenterControls();
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     @Override
@@ -168,14 +248,15 @@ public final class TwilightRadialMenuScreen extends Screen {
         this.hoveredIndex = computeHoveredIndex(mouseX, mouseY);
         int cx = this.width / 2;
         int cy = this.height / 2;
+        List<RadialOption> opts = currentOptions();
 
-        // Soft backdrop circle frame
-        graphics.fill(cx - RING_RADIUS - 54, cy - RING_RADIUS - 28, cx + RING_RADIUS + 54, cy + RING_RADIUS + 28, 0x660B0E17);
-        graphics.centeredText(this.font, "Twilight Quick Wheel (Click or Release G)", cx, cy - RING_RADIUS - 24, 0xFFDDDDFF);
+        graphics.fill(cx - RING_RADIUS - 54, cy - RING_RADIUS - 32, cx + RING_RADIUS + 54, cy + RING_RADIUS + 26, 0x660B0E17);
+        String header = "Twilight Wheel — " + PAGE_NAMES.get(pageIndex) + " (" + (pageIndex + 1) + "/" + PAGES.size() + " | Scroll)";
+        graphics.centeredText(this.font, header, cx, cy - RING_RADIUS - 26, 0xFFDDDDFF);
 
-        for (int i = 0; i < OPTIONS.size(); i++) {
-            RadialOption opt = OPTIONS.get(i);
-            double theta = -Math.PI / 2.0 + (i * Math.PI * 2.0 / OPTIONS.size());
+        for (int i = 0; i < opts.size(); i++) {
+            RadialOption opt = opts.get(i);
+            double theta = -Math.PI / 2.0 + (i * Math.PI * 2.0 / opts.size());
             int bx = cx + (int) Math.round(Math.cos(theta) * RING_RADIUS);
             int by = cy + (int) Math.round(Math.sin(theta) * RING_RADIUS);
 

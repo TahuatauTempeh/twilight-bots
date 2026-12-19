@@ -159,6 +159,18 @@ public final class TwilightInviteScreen extends Screen {
                         .build()
         );
         this.addRenderableWidget(
+                Button.builder(
+                                Component.literal("Housing Studio"),
+                                btn -> {
+                                    if (this.minecraft != null) {
+                                        this.minecraft.gui.setScreen(new TwilightHousingScreen(this, inspectedBotId));
+                                    }
+                                }
+                        )
+                        .bounds(left + 140, footerY, 124, 20)
+                        .build()
+        );
+        this.addRenderableWidget(
                 Button.builder(Component.literal("Done"), btn -> this.onClose())
                         .bounds(left + PANEL_WIDTH - 100, footerY, 100, 20)
                         .build()

@@ -19,6 +19,7 @@ crash-reports/
 *.key
 *.pem
 config/twilight-bots.json
+config/twilight-bots/
 twilight-bots.local.json
 
 # IntelliJ IDEA & IDEs

@@ -395,5 +395,18 @@ class NaturalChatCommandParserTest {
         assertEquals(2, clauses.size());
         assertTrue(clauses.get(0).targetBots().contains("tahucchi"));
         assertTrue(clauses.get(1).targetBots().contains("waguri"));
+
+        var askHouse = NaturalChatCommandParser.parse("tahucchi build a house", "TahuAtauTempeh");
+        assertTrue(askHouse.isPresent());
+        assertEquals("list_houses", askHouse.get().action());
+
+        var namedHouse = NaturalChatCommandParser.parse("tahucchi build taiga cabin", "TahuAtauTempeh");
+        assertTrue(namedHouse.isPresent());
+        assertEquals("build_nbt_preview", namedHouse.get().action());
+        assertEquals("vanilla:taiga_cabin", namedHouse.get().arg());
+
+        var confirmHouse = NaturalChatCommandParser.parse("tahucchi confirm build", "TahuAtauTempeh");
+        assertTrue(confirmHouse.isPresent());
+        assertEquals("confirm_build", confirmHouse.get().action());
     }
 }
